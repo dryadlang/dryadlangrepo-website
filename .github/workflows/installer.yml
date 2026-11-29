@@ -1,0 +1,35 @@
+name: Installer
+
+# The install scripts are fetched with `curl | sh`, so they get their own checks.
+
+on:
+  pull_request:
+    paths: ["public/install.sh", "public/install.ps1", "test/**", ".github/workflows/installer.yml"]
+  push:
+    branches: [main]
+    paths: ["public/install.sh", "public/install.ps1", "test/**", ".github/workflows/installer.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  scripts:
+    name: Shell and PowerShell scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: shellcheck (POSIX sh and dash)
+        run: |
+          shellcheck -s sh public/install.sh
+          shellcheck -s dash public/install.sh
+      - name: install.ps1 parses
+        shell: pwsh
+        run: |
+          $errors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD/public/install.ps1", [ref]$null, [ref]$errors)
+          if ($errors.Count -gt 0) { $errors | ForEach-Object { $_.Message }; exit 1 }
+      - name: Run install.sh against a local release server
+        run: npm test

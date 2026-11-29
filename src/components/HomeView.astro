@@ -49,15 +49,21 @@
     <p class="eyebrow mb-3">Getting Started</p>
     <h2 class="text-xl font-bold text-gray-900 mb-3 tracking-tight">Quick Start</h2>
     <p class="text-[15px] text-gray-600 mb-4 leading-relaxed max-w-[62ch]">
-      The official installer detects your CPU architecture (x86_64 or ARM64) and instantly
-      sets up the <code class="text-[#0f6b4f] font-semibold">dryad</code> CLI in your PATH:
+      The official installer sets up the <code class="text-[#0f6b4f] font-semibold">dryad</code>
+      runtime and the <code class="text-[#0f6b4f] font-semibold">oak</code> package manager, and
+      installs <code class="text-[#0f6b4f] font-semibold">dryadup</code> to switch between their
+      versions. It works on Linux and macOS (x86_64 and ARM64); every download is checked against
+      the release's SHA-256 checksums.
     </p>
-    <pre class="code-block select-text">$ curl -fsSL https://dryad.dev/install | sh
-<span class="text-gray-500 italic"># Installing Dryad Toolkit v1.0.0... Ready.</span>
-$ dryad run scripts/main.dy
-<span class="text-gray-500 italic"># Hello World! Running dynamically via AST Interpreter.</span>
-$ dryad build --aot scripts/main.dy -o output_bin
-<span class="text-gray-500 italic"># Converted to IR, optimized with Constant Folding & native ELF output.</span></pre>
+    <pre class="code-block select-text">$ curl -fsSL https://dryadlang.org/install.sh | sh
+$ dryad --version
+$ dryadup install dryad@2.1.0   <span class="text-gray-500 italic"># another version, side by side</span>
+$ dryadup use dryad@2.0.0       <span class="text-gray-500 italic"># switch between installed versions</span>
+$ dryadup update                <span class="text-gray-500 italic"># move to the newest releases</span></pre>
+    <p class="text-sm mt-3 text-gray-600">
+      On Windows, Oak and dryadup are available today (<code>irm https://dryadlang.org/install.ps1 | iex</code>);
+      the Dryad runtime for Windows is still being ported.
+    </p>
   </div>
 
   <div class="mb-14">
