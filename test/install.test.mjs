@@ -205,3 +205,10 @@ test('the script is a single function called last, so a truncated download runs 
   const topLevelCommands = lines.filter((line) => /^(curl|tar|rm|mkdir|download|sha256sum)\b/.test(line) && !line.endsWith('{'));
   assert.deepEqual(topLevelCommands, []);
 });
+
+test('/install serves exactly install.sh as text', async () => {
+  const { GET } = await import('../src/pages/install.ts');
+  const response = GET();
+  assert.equal(response.headers.get('content-type'), 'text/plain; charset=utf-8');
+  assert.equal(await response.text(), readFileSync(SCRIPT, 'utf8'));
+});
