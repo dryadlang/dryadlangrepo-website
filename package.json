@@ -9,8 +9,8 @@
     "preview": "astro preview",
     "clean": "rm -rf dist",
     "lint": "tsc --noEmit",
-    "test": "vitest run",
-    "test:coverage": "vitest run --coverage"
+    "sync:stdlib": "node scripts/sync-stdlib-docs.mjs",
+    "check:stdlib": "node scripts/sync-stdlib-docs.mjs --check"
   },
   "dependencies": {
     "@astrojs/react": "^4.2.7",
