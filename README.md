@@ -18,3 +18,28 @@ Built with [Astro](https://astro.build) + React islands for interactive componen
 
 - `npm run build` — builds the static site to `dist/`
 - `npm run preview` — previews the built site locally
+- `npm test` — runs `public/install.sh` against a local release server
+
+## Install scripts
+
+`public/install.sh` and `public/install.ps1` are served as
+`https://dryadlang.org/install.sh` and `/install.ps1`:
+
+```sh
+curl -fsSL https://dryadlang.org/install.sh | sh
+```
+
+They only fetch **dryadup** (the version manager, released from
+[dryadlang/oak](https://github.com/dryadlang/oak/releases)), check it against the
+release's `SHA256SUMS` and run `dryadup setup`. dryadup installs Dryad and Oak
+and manages their versions: see `docs/dryadup.md` in the Oak repository.
+
+- The whole script is one function called on the last line, so a truncated
+  download runs nothing.
+- `DRYADUP_RELEASES_URL` points the script at another place for the releases
+  (a mirror, or our own infrastructure later); `DRYADUP_API` does the same for
+  dryadup itself.
+- Serve both files as `text/plain` and do not rewrite them: a checksum cannot
+  protect a script that is itself the thing being piped into `sh`, so the
+  scripts are kept short and are checked by `shellcheck` and `npm test` on every
+  change (`.github/workflows/installer.yml`).

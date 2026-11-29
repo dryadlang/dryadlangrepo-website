@@ -10,7 +10,8 @@
     "clean": "rm -rf dist",
     "lint": "tsc --noEmit",
     "sync:stdlib": "node scripts/sync-stdlib-docs.mjs",
-    "check:stdlib": "node scripts/sync-stdlib-docs.mjs --check"
+    "check:stdlib": "node scripts/sync-stdlib-docs.mjs --check",
+    "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
     "@astrojs/react": "^4.2.7",
