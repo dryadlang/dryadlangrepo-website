@@ -1,16 +1,32 @@
-import React, { useState, useEffect } from "react";
+import { Fragment, useEffect, useState } from "react";
+import AsciiFrame from "./AsciiFrame";
+
+const SHORTCUTS = [
+  { keys: ["/"], description: "search the docs" },
+  { keys: ["g", "h"], description: "go to the home page" },
+  { keys: ["g", "d"], description: "go to the docs" },
+  { keys: ["g", "b"], description: "go to the blog" },
+  { keys: ["?"], description: "show this list" },
+  { keys: ["esc"], description: "close it" },
+];
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  return target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable;
+}
 
 export default function ShortcutsModal() {
   const [isOpen, setIsOpen] = useState(false);
 
   useEffect(() => {
     const handleOpen = () => setIsOpen(true);
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "?" || (e.key === "k" && (e.metaKey || e.ctrlKey))) {
-        e.preventDefault();
+    const handleKeyDown = (event: KeyboardEvent) => {
+      const typing = isTypingTarget(event.target);
+      if ((event.key === "?" && !typing) || (event.key === "k" && (event.metaKey || event.ctrlKey))) {
+        event.preventDefault();
         setIsOpen(true);
       }
-      if (e.key === "Escape") {
+      if (event.key === "Escape") {
         setIsOpen(false);
       }
     };
@@ -24,57 +40,34 @@ export default function ShortcutsModal() {
 
   if (!isOpen) return null;
 
-  const shortcuts = [
-    { keys: ["/"], desc: "Focus the global search box" },
-    { keys: ["G", "H"], desc: "Go to the Home page" },
-    { keys: ["G", "D"], desc: "Go to Documentation" },
-    { keys: ["G", "B"], desc: "Go to the Blog" },
-    { keys: ["Esc"], desc: "Close modals" }
-  ];
-
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 select-none">
-      <div
-        className="w-full max-w-md bg-white text-gray-800 font-mono p-5"
-        role="dialog"
-        aria-modal="true"
-      >
-        <div className="flex items-center justify-between mb-4">
-          <h3 className="text-sm font-bold text-gray-900">Keyboard Shortcuts</h3>
-          <button
-            onClick={() => setIsOpen(false)}
-            className="text-gray-400 hover:text-gray-700 p-1 cursor-pointer text-xs"
-            type="button"
-          >
-            [close]
-          </button>
-        </div>
-
-        <div className="flex flex-col gap-2">
-          {shortcuts.map((shortcut, index) => (
-            <div key={index} className="flex items-center justify-between text-xs py-1">
-              <span className="text-gray-600">{shortcut.desc}</span>
-              <div className="flex items-center gap-1 font-mono text-xs text-gray-500">
-                {shortcut.keys.map((key, kIdx) => (
-                  <React.Fragment key={kIdx}>
-                    <span className="px-1.5 py-0.5 bg-gray-100 text-gray-700 text-[10px]">{key}</span>
-                    {kIdx < shortcut.keys.length - 1 && <span className="text-gray-400">+</span>}
-                  </React.Fragment>
-                ))}
+    <div className="modal-backdrop" onClick={() => setIsOpen(false)}>
+      <div role="dialog" aria-modal="true" aria-label="Keyboard shortcuts" onClick={(event) => event.stopPropagation()}>
+        <AsciiFrame
+          className="modal"
+          title="keyboard shortcuts"
+          action={
+            <button type="button" className="abtn abtn--quiet" onClick={() => setIsOpen(false)} autoFocus>
+              close
+            </button>
+          }
+        >
+          <dl className="shortcut-list">
+            {SHORTCUTS.map((shortcut) => (
+              <div key={shortcut.description} className="shortcut-row">
+                <dt>
+                  {shortcut.keys.map((key, index) => (
+                    <Fragment key={key}>
+                      {index > 0 && <span className="shortcut-then"> then </span>}
+                      <kbd>{key}</kbd>
+                    </Fragment>
+                  ))}
+                </dt>
+                <dd>{shortcut.description}</dd>
               </div>
-            </div>
-          ))}
-        </div>
-
-        <div className="mt-4 text-center">
-          <button
-            onClick={() => setIsOpen(false)}
-            className="text-xs text-gray-500 hover:text-gray-800 underline cursor-pointer"
-            type="button"
-          >
-            close
-          </button>
-        </div>
+            ))}
+          </dl>
+        </AsciiFrame>
       </div>
     </div>
   );

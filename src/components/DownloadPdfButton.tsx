@@ -1,5 +1,4 @@
 import React, { useState } from "react";
-import { FileText, Loader } from "lucide-react";
 
 export interface PdfSection {
   number: string;
@@ -556,17 +555,13 @@ export default function DownloadPdfButton({
 
   return (
     <button
+      type="button"
       onClick={handleDownload}
       disabled={loading}
-      className="flex items-center gap-2 text-sm font-semibold text-white bg-emerald-800 hover:bg-emerald-700 disabled:bg-emerald-800/60 disabled:cursor-not-allowed border-none px-4 py-2.5 rounded-lg cursor-pointer select-none transition-colors shadow-sm"
-      title={`Open ${bookTitle} in book format — then save as PDF`}
+      className="abtn"
+      title={`Opens ${bookTitle} as one printable page. Save it as ${filename} from the print dialog.`}
     >
-      {loading ? (
-        <Loader className="w-4 h-4 animate-spin shrink-0" />
-      ) : (
-        <FileText className="w-4 h-4 shrink-0" />
-      )}
-      <span>{loading ? "Opening..." : `Open Book (${filename})`}</span>
+      {loading ? "opening..." : "open as a printable book"}
     </button>
   );
 }

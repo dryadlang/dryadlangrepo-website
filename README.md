@@ -19,6 +19,32 @@ Built with [Astro](https://astro.build) + React islands for interactive componen
 - `npm run build` — builds the static site to `dist/`
 - `npm run preview` — previews the built site locally
 - `npm test` — runs `public/install.sh` against a local release server
+- `npm run test:unit` — unit tests for the ASCII generators, the highlighter and the site data
+- `npm run test:coverage` — the same, with a coverage report
+
+## Look and feel
+
+The whole site is set in one monospace face on a dark ground, and its frames,
+rules, buttons and bars are drawn with characters instead of CSS borders. The
+pieces live in two places:
+
+- `src/index.css` has the vocabulary: `.abox` (a `+--[ title ]--+` frame),
+  `.arule` (a rule of dashes with an optional label), `.abtn` (`[ button ]`),
+  `.afield` (`[ input ]`), `.atable`, `.acode`, `.twigs` (tree navigation) and
+  `.prose` for rendered markdown. `AsciiBox.astro` and `AsciiFrame.tsx` wrap
+  `.abox` for templates and React islands; `src/lib/ascii/box.ts` builds the
+  same markup as a string.
+- `src/lib/ascii/` has the generators: a seeded bonsai (`bonsai.ts`), ordered
+  dithering with characters as pixels (`dither.ts`), value noise (`noise.ts`)
+  and the home page's landscape (`scene.ts`). They are plain functions of a
+  seed, so `?seed=123456` on any page reproduces a tree.
+
+`src/styles/ascii-strings.css` holds the long character runs the frames are
+cut from. It is generated: `node scripts/gen-ascii-strings.mjs`.
+
+Numbers on the home page come from `src/data/coverage.json`, and the code
+sample there was run on the interpreter and the bytecode VM before it was
+published. Keep it that way when editing the copy.
 
 ## Install scripts
 

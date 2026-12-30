@@ -1,76 +1,227 @@
 ---
 import SearchWidget from './SearchWidget.tsx';
+import { growBonsai } from '../lib/ascii/bonsai';
+import { cellsToHtml } from '../lib/ascii/render';
+
+export interface Props {
+  /** The home page grows its own, larger tree, so it turns this one off. */
+  tree?: boolean;
+}
+
+const { tree = true } = Astro.props;
+
+const MINI_COLS = 19;
+const MINI_ROWS = 6;
+
+const links = [
+  { key: 'docs', href: '/docs', label: 'docs' },
+  { key: 'stdlib', href: '/stdlib', label: 'stdlib' },
+  { key: 'conventions', href: '/conventions', label: 'conventions' },
+  { key: 'blog', href: '/blog', label: 'blog' },
+  { key: 'coverage', href: '/coverage', label: 'coverage' },
+];
+
+const section = Astro.url.pathname.split('/')[1] ?? '';
+
+// Shown only when scripts are off. With scripts on, every load grows a new one.
+const still = growBonsai({ width: MINI_COLS, height: MINI_ROWS, seed: 3, pot: false });
+const stillHtml = cellsToHtml(still.width, still.height, still.cells);
 ---
 
-<header class="w-full sticky top-0 z-40 bg-white/90 backdrop-blur-sm border-b border-gray-100">
-  <div class="max-w-5xl mx-auto px-5 md:px-8 h-16 flex items-center justify-between gap-4">
-    <div class="flex items-center gap-8">
-      <a href="/" class="flex items-center gap-2 text-[15px] font-extrabold tracking-tight text-gray-900 no-underline hover:text-[#0f6b4f]">
-        <img src="/favicon.svg" alt="" class="w-5 h-5" />
-        DRYADlang
-      </a>
-      <nav id="primary-nav" class="hidden sm:flex items-center gap-7 text-[13px] font-semibold text-gray-500">
-        <a href="/docs" data-nav="docs" class="no-underline hover:text-[#0f6b4f] transition-colors py-1">Docs</a>
-        <a href="/stdlib" data-nav="stdlib" class="no-underline hover:text-[#0f6b4f] transition-colors py-1">Stdlib</a>
-        <a href="/conventions" data-nav="conventions" class="no-underline hover:text-[#0f6b4f] transition-colors py-1">Conventions</a>
-        <a href="/blog" data-nav="blog" class="no-underline hover:text-[#0f6b4f] transition-colors py-1">Blog</a>
-        <a href="/coverage" data-nav="coverage" class="no-underline hover:text-[#0f6b4f] transition-colors py-1">Coverage</a>
-      </nav>
-    </div>
+<header class="site-header">
+  <div class="wrap header-row">
+    <a href="/" class="brand" aria-label="Dryad, home">
+      {tree && (
+        <span class="mini-slot">
+          <pre class="mini-bonsai" data-mini-bonsai data-cols={MINI_COLS} data-rows={MINI_ROWS} aria-hidden="true"></pre>
+          <noscript><pre class="mini-bonsai" aria-hidden="true" set:html={stillHtml} /></noscript>
+        </span>
+      )}
+      <span class="brand-name">dryad</span>
+    </a>
 
-    <div class="flex items-center gap-3">
-      <SearchWidget client:load />
-      <button
-        id="mobile-nav-toggle"
-        type="button"
-        aria-expanded="false"
-        aria-label="Toggle navigation menu"
-        class="sm:hidden flex flex-col justify-center gap-[5px] w-8 h-8 -mr-1 cursor-pointer"
-      >
-        <span class="block h-px w-5 bg-gray-700"></span>
-        <span class="block h-px w-5 bg-gray-700"></span>
-        <span class="block h-px w-5 bg-gray-700"></span>
+    <nav class="nav" aria-label="Main">
+      {links.map((link) => (
+        <a href={link.href} class:list={[link.key === section && 'is-current']} aria-current={link.key === section ? 'page' : undefined}>
+          {link.label}
+        </a>
+      ))}
+    </nav>
+
+    <div class="header-tools">
+      <SearchWidget client:idle />
+      <button id="mobile-nav-toggle" type="button" class="abtn menu-toggle" aria-expanded="false" aria-controls="mobile-nav">
+        menu
       </button>
     </div>
   </div>
 
-  <nav id="mobile-nav" class="hidden sm:hidden flex-col text-sm font-semibold text-gray-600 border-t border-gray-100 px-5 py-3 gap-1">
-    <a href="/docs" data-nav="docs" class="no-underline hover:text-[#0f6b4f] py-2">Docs</a>
-    <a href="/stdlib" data-nav="stdlib" class="no-underline hover:text-[#0f6b4f] py-2">Stdlib</a>
-    <a href="/conventions" data-nav="conventions" class="no-underline hover:text-[#0f6b4f] py-2">Conventions</a>
-    <a href="/blog" data-nav="blog" class="no-underline hover:text-[#0f6b4f] py-2">Blog</a>
-    <a href="/coverage" data-nav="coverage" class="no-underline hover:text-[#0f6b4f] py-2">Coverage</a>
+  <!-- The ground line: the tree and the navigation both stand on it. -->
+  <div class="wrap"><div class="arule" aria-hidden="true"></div></div>
+
+  <nav id="mobile-nav" class="wrap mobile-nav" aria-label="Main" hidden>
+    {links.map((link) => (
+      <a href={link.href} class:list={['twig-link', link.key === section && 'is-current']}>
+        <span class="twig" aria-hidden="true"></span>
+        <span>{link.label}</span>
+      </a>
+    ))}
   </nav>
 </header>
 
 <script>
-  // Mark the current section in the header nav and wire up the mobile toggle.
-  function markActiveNav() {
-    const path = window.location.pathname;
-    const section = path.startsWith('/docs')
-      ? 'docs'
-      : path.startsWith('/stdlib')
-      ? 'stdlib'
-      : path.startsWith('/conventions')
-      ? 'conventions'
-      : path.startsWith('/blog')
-      ? 'blog'
-      : path.startsWith('/coverage')
-      ? 'coverage'
-      : '';
-    document.querySelectorAll<HTMLAnchorElement>('[data-nav]').forEach((el) => {
-      const isCurrent = el.dataset.nav === section;
-      el.classList.toggle('is-current', isCurrent);
-      el.classList.toggle('text-gray-500', !isCurrent);
+  import { growBonsai } from '../lib/ascii/bonsai';
+  import { randomSeed, seedFromQuery } from '../lib/ascii/prng';
+  import { cellsToHtml } from '../lib/ascii/render';
+
+  // A new tree on every page load. `?seed=123456` brings a particular one back.
+  for (const slot of document.querySelectorAll<HTMLElement>('[data-mini-bonsai]')) {
+    const seed = seedFromQuery(window.location.search) ?? randomSeed();
+    const tree = growBonsai({
+      width: Number(slot.dataset.cols),
+      height: Number(slot.dataset.rows),
+      seed,
+      pot: false,
     });
+    slot.innerHTML = cellsToHtml(tree.width, tree.height, tree.cells);
+    slot.closest('a')?.setAttribute('title', `bonsai #${seed}, grown for this visit`);
   }
-  markActiveNav();
 
   const toggle = document.getElementById('mobile-nav-toggle');
   const mobileNav = document.getElementById('mobile-nav');
   toggle?.addEventListener('click', () => {
-    const isOpen = mobileNav?.classList.toggle('flex');
-    mobileNav?.classList.toggle('hidden');
-    toggle.setAttribute('aria-expanded', String(!!isOpen));
+    if (!mobileNav) return;
+    mobileNav.hidden = !mobileNav.hidden;
+    toggle.setAttribute('aria-expanded', String(!mobileNav.hidden));
   });
 </script>
+
+<style>
+  .site-header {
+    padding-top: 1.4rem;
+    margin-bottom: 2.6rem;
+  }
+
+  .header-row {
+    display: flex;
+    align-items: flex-end;
+    gap: 3ch;
+    min-height: 3em;
+  }
+
+  .brand {
+    display: flex;
+    align-items: flex-end;
+    gap: 1ch;
+    color: var(--color-bright);
+    font-weight: 700;
+    text-decoration: none;
+  }
+
+  .brand:hover {
+    background: none;
+    color: var(--color-accent);
+  }
+
+  .brand-name {
+    padding: 0.15em 0;
+    letter-spacing: 0.12em;
+  }
+
+  /* Both trees (the grown one and the no-script one) share this slot, so the
+     header keeps its shape whichever of them is showing. */
+  .mini-slot {
+    position: relative;
+    flex: none;
+    width: 19ch;
+    height: 6em;
+    /* Sink the last row into the rule below, so the trunk stands on it. */
+    margin: 0 0 -0.7em;
+  }
+
+  .mini-bonsai {
+    position: absolute;
+    inset: 0;
+    margin: 0;
+    overflow: hidden;
+    font-weight: 400;
+    line-height: 1;
+    letter-spacing: 0;
+  }
+
+  .nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 0.5ch;
+    margin-right: auto;
+  }
+
+  .nav a {
+    padding: 0.15em 1ch;
+    color: var(--color-dim);
+    text-decoration: none;
+  }
+
+  .nav a:hover {
+    background: var(--color-accent);
+    color: var(--color-bg);
+  }
+
+  .nav a.is-current {
+    background: var(--color-fg);
+    color: var(--color-bg);
+  }
+
+  .header-tools {
+    display: flex;
+    align-items: flex-end;
+    gap: 2ch;
+  }
+
+  .menu-toggle {
+    display: none;
+  }
+
+  .mobile-nav {
+    padding-block: 0.6em;
+  }
+
+  .mobile-nav[hidden] {
+    display: none;
+  }
+
+  .mobile-nav a {
+    padding-block: 0.5em;
+    color: var(--color-fg);
+  }
+
+  @media (max-width: 860px) {
+    .header-row {
+      gap: 2ch;
+    }
+
+    .nav {
+      display: none;
+    }
+
+    .brand {
+      margin-right: auto;
+    }
+
+    .menu-toggle {
+      display: inline-block;
+    }
+  }
+
+  @media (max-width: 520px) {
+    .mini-slot {
+      display: none;
+    }
+  }
+
+  @media (min-width: 861px) {
+    .mobile-nav {
+      display: none;
+    }
+  }
+</style>

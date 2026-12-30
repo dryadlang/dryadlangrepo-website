@@ -1,106 +1,453 @@
 ---
-import AsciiBonsai from './AsciiBonsai.astro';
+import AsciiBox from './AsciiBox.astro';
+import HeroScene from './HeroScene.astro';
+import rawCoverage from '../data/coverage.json';
+import type { CoverageSnapshot } from '../data/coverageTypes';
+import { asciiBar } from '../lib/ascii/render';
+import { wordmark } from '../lib/ascii/wordmark';
+import { codeBoxHtml } from '../lib/markdown';
+
+// Numbers on this page come from the same snapshot the coverage map uses, so
+// they move when the project does.
+const coverage = rawCoverage as unknown as CoverageSnapshot;
+const std = coverage.stdlib.summary;
+const lines = coverage.lineCoverage;
+const percent = (part: number, whole: number) => (whole ? Math.round((1000 * part) / whole) / 10 : 0);
+const snapshot = new Date(coverage.generatedAt).toISOString().slice(0, 10);
+
+const status = [
+  ...(lines
+    ? [{ label: 'runtime lines run by the tests', value: lines.line, note: `target ${lines.target}%`, mark: lines.target }]
+    : []),
+  { label: '@std APIs with tests', value: percent(std.tested, std.publicApis), note: `${std.tested} of ${std.publicApis}` },
+  { label: '@std APIs with docs', value: percent(std.documented, std.publicApis), note: `${std.documented} of ${std.publicApis}` },
+];
+
+// Checked against dryad 2.0.0 on the interpreter and on the bytecode VM:
+// both print the two lines shown beside it.
+const sample = `import { List } from "@std/collections/list";
+
+class Tree {
+    constructor(name, rings) {
+        this.name = name;
+        this.rings = rings;
+    }
+
+    grow() {
+        this.rings = this.rings + 1;
+        return this.rings;
+    }
+}
+
+function oldest(trees) {
+    let best = trees.get(0);
+    for (let i = 1; i < trees.count; i = i + 1) {
+        if (trees.get(i).rings > best.rings) {
+            best = trees.get(i);
+        }
+    }
+    return best;
+}
+
+let grove = new List();
+grove.add(new Tree("oak", 120));
+grove.add(new Tree("yew", 900));
+grove.add(new Tree("birch", 40));
+
+let elder = oldest(grove);
+elder.grow();
+print(elder.name);
+print(elder.rings);`;
+
+const runs = `$ dryad grove.dryad
+yew
+901
+$ dryad --vm grove.dryad
+yew
+901`;
+
+const install = `$ curl -fsSL https://dryadlang.org/install.sh | sh
+$ dryad --version`;
+
+const versions = `$ dryadup list --remote         # versions you can install
+$ dryadup install dryad@2.0.0   # a specific one
+$ dryadup use dryad@2.0.0       # switch to one you have
+$ dryadup update                # move to the newest`;
+
+const facts = [
+  {
+    term: 'syntax',
+    text: 'Close to JavaScript: <code>let</code>, functions, classes with inheritance and interfaces, closures, <code>async</code> and <code>await</code>.',
+  },
+  {
+    term: 'types',
+    text: 'Optional. Annotate the parts you want checked and <code>dryad check</code> reports mismatches before the program runs. Leave the rest dynamic.',
+  },
+  {
+    term: 'errors',
+    text: 'Returned, not thrown. A function that can fail gives back a <code>[value, error]</code> pair and the caller checks it. <code>try</code> and <code>catch</code> are reserved words, but exception handling is not implemented yet.',
+  },
+  {
+    term: 'memory',
+    text: 'Reference counted, with no tracing collector. An object is freed when the last reference to it goes away. Reference cycles are not collected.',
+  },
+  {
+    term: 'threads',
+    text: 'Real OS threads through <code>@std/async/threading</code>. Each one runs in its own interpreter and shares no state with the others.',
+  },
+  {
+    term: 'library',
+    text: `<code>@std</code> has ${std.publicApis} public APIs in ${std.modules} modules: collections, text, buffers, files and streams, promises and threads, sockets and an HTTP client. It is written in Dryad, on top of about a hundred runtime intrinsics.`,
+  },
+];
+
+// Status marks match the coverage map: + done, ~ partly, ! not yet.
+const modes = [
+  {
+    name: 'interpreter',
+    mark: '+',
+    tone: 'is-good',
+    status: 'complete, the default',
+    command: 'dryad app.dryad',
+    text: 'Walks the syntax tree directly. It starts at once and runs everything the language implements, so it is the one to write and debug with.',
+  },
+  {
+    name: 'bytecode VM',
+    mark: '~',
+    tone: 'is-fair',
+    status: 'works, with fallbacks',
+    command: 'dryad --vm app.dryad',
+    text: 'Compiles functions to bytecode for a stack machine, with instructions specialized for the types it sees. Class declarations, imports and <code>async</code> code are still handed to the interpreter.',
+  },
+  {
+    name: 'ahead of time',
+    mark: '!',
+    tone: 'is-poor',
+    status: 'experimental',
+    command: 'dryad compile app.dryad --aot -o app.ll',
+    text: 'Writes LLVM IR for a native build. Compiled strings, function calls and property reads still give wrong results, so it is not ready to rely on. <code>dryad analyze app.dryad</code> already reports which parts of a file would stay dynamic and which type hints would fix them.',
+  },
+];
 ---
 
-<div class="text-gray-800">
+<div class="home">
+  <HeroScene />
 
-  <div class="mb-8 overflow-x-auto">
-    <AsciiBonsai />
-  </div>
+  <section class="intro">
+    <div class="intro-main">
+      <h1 class="wordmark">
+        <span class="visually-hidden">Dryad programming language</span>
+        <pre aria-hidden="true">{wordmark.join('\n')}</pre>
+      </h1>
+      <p class="tagline">
+        A small dynamic language with three ways to run the same source: an interpreter, a bytecode VM and an
+        ahead-of-time compiler. The first two work today. The third is experimental.
+      </p>
+    </div>
 
-  <h1 class="text-4xl md:text-5xl font-extrabold text-gray-900 mb-5 tracking-tight leading-[1.05]">Dryad Programming Language</h1>
+    <div class="intro-install">
+      <Fragment set:html={codeBoxHtml(install, { lang: 'sh', title: 'install' })} />
+      <p class="meta">Linux and macOS, x86_64 and ARM64. Windows is covered <a href="#install">further down</a>.</p>
+      <p class="actions">
+        <a class="abtn abtn--primary" href="/docs/introducao-e-filosofia">read the docs</a>
+        <a class="abtn" href="/stdlib">standard library</a>
+        <a class="abtn" href="/blog">blog</a>
+        <a class="abtn" href="https://github.com/dryadlang/source" rel="noopener">source</a>
+      </p>
+    </div>
+  </section>
 
-  <p class="text-base md:text-lg text-gray-600 mb-8 leading-relaxed max-w-[58ch]">
-    A multi-paradigm dynamically typed programming language inspired by JavaScript/TypeScript,
-    designed for rapid infrastructure automation and ultra-lightweight native binaries. Through
-    a unique hybrid execution architecture, Dryad compiles strictly typed code paths directly
-    to ARM64/x86_64, while maintaining an instant-on interpreter for sandboxed scripting.
-  </p>
+  <section>
+    <h2 class="arule arule--start"><span>a first look</span></h2>
+    <div class="look">
+      <div class="look-code">
+        <Fragment set:html={codeBoxHtml(sample, { lang: 'dryad', title: 'grove.dryad', numbered: true })} />
+      </div>
+      <div class="look-notes">
+        <Fragment set:html={codeBoxHtml(runs, { lang: 'sh', title: 'run it' })} />
+        <p>
+          The file is plain script: an import from the standard library, a class, a function, a loop. Nothing in it says how
+          it should be executed. The first command interprets it and the second runs it on the bytecode VM, with the same
+          result.
+        </p>
+        <p>
+          There is no build step and no project file to get this far. Save the text as <code>grove.dryad</code> and run it.
+        </p>
+      </div>
+    </div>
+  </section>
 
-  <p class="text-sm mb-16">
-    <a href="/docs/introducao-e-filosofia" class="text-[#0f6b4f] no-underline hover:underline font-semibold">Read the Spec →</a>
-    <span class="text-gray-300 mx-3">·</span>
-    <a href="/docs/tabela-codigos-de-erro" class="text-[#0f6b4f] no-underline hover:underline font-semibold">Error Codes →</a>
-  </p>
+  <section>
+    <h2 class="arule arule--start"><span>what it is</span></h2>
+    <dl class="facts">
+      {facts.map((fact) => (
+        <div class="fact">
+          <dt>{fact.term}</dt>
+          <dd set:html={fact.text} />
+        </div>
+      ))}
+    </dl>
+  </section>
 
-  <div class="mb-14">
-    <p class="eyebrow mb-3">Architecture</p>
-    <h2 class="text-xl font-bold text-gray-900 mb-3 tracking-tight">Triple Execution Engine</h2>
-    <p class="text-[15px] text-gray-600 mb-3 leading-relaxed max-w-[62ch]">
-      Dryad is engineered with three execution strategies: a <strong>Tree-Walking Interpreter</strong>
-      for rapid prototyping, a <strong>Stack-Based Bytecode VM</strong> for intermediate
-      performance, and an <strong>AOT Native Compilation</strong> pipeline for maximum
-      throughput. The interpreter is operational today; the VM and AOT backends are
-      being built according to the published specification.
+  <section>
+    <h2 class="arule arule--start"><span>three ways to run it</span></h2>
+    <p class="lede">
+      The idea is that you do not decide up front how a program will run. It starts as a script, and the parts that need
+      it can move to a faster mode without being rewritten in another language. That is the design. This is how much of it
+      works today:
     </p>
-    <p class="text-sm">
-      <a href="/docs/modelo-de-execucao" class="text-[#0f6b4f] no-underline hover:underline font-semibold">How the execution pipeline works →</a>
+    <div class="modes">
+      {modes.map((mode, index) => (
+        <AsciiBox title={`${index + 1}. ${mode.name}`}>
+          <p class:list={['mode-status', mode.tone]}>[{mode.mark}] {mode.status}</p>
+          <p class="mode-command">
+            <span class="tok-p">$</span>
+            {mode.command.split(' ').map((word) => (
+              <Fragment><span class="word">{word}</span>{' '}</Fragment>
+            ))}
+          </p>
+          <p class="mode-text" set:html={mode.text} />
+        </AsciiBox>
+      ))}
+    </div>
+    <p class="lede">
+      The modes also mix inside one file: put <code>@compile("bytecode")</code> on a function and that function runs on the
+      VM while the rest stays interpreted. The <a href="/coverage">coverage map</a> lists which constructs run where, and
+      <a href="/docs/modelo-de-execucao">the execution model</a> explains how the three fit together.
     </p>
-  </div>
+  </section>
 
-  <div class="mb-14">
-    <p class="eyebrow mb-3">Memory</p>
-    <h2 class="text-xl font-bold text-gray-900 mb-3 tracking-tight">Deterministic Safety</h2>
-    <p class="text-[15px] text-gray-600 mb-3 leading-relaxed max-w-[62ch]">
-      Predictable memory cleanup via <strong>automatic Reference Counting with no tracing GC</strong>,
-      triggered the moment structures go out of scope or threads terminate, with bounds-checking
-      support for low-level arrays.
+  <section>
+    <h2 class="arule arule--start"><span>where it stands</span></h2>
+    <p class="lede">
+      Dryad is young. These numbers are read from the project's own coverage snapshot ({snapshot}).
     </p>
-    <p class="text-sm">
-      <a href="/blog" class="text-[#0f6b4f] no-underline hover:underline font-semibold">No-Nonsense Deep Dive on the Blog →</a>
-    </p>
-  </div>
+    <pre class="bars" role="img" aria-label={status.map((row) => `${row.label}: ${row.value}%, ${row.note}`).join('. ')}>{status.map((row) => `${row.label.padEnd(32)}${asciiBar(row.value, 24, row.mark)} ${String(row.value).padStart(5)}%   ${row.note}`).join('\n')}</pre>
+    <ul class="notes">
+      <li>
+        The <a href="/docs">reference</a> describes the language as designed, and the released binary does not parse all of it
+        yet. <code>match</code>, template strings and <code>try</code>/<code>catch</code> are specified but not implemented.
+      </li>
+      <li>
+        Ahead-of-time compilation has
+        <a href="https://github.com/dryadlang/source/issues?q=is%3Aissue+is%3Aopen+AOT">open correctness bugs</a>. Use the
+        interpreter or the VM for real work.
+      </li>
+      <li>
+        On Windows, Oak and dryadup install today. The Dryad runtime itself is still being ported.
+      </li>
+      <li>
+        The <a href="/coverage">coverage map</a> lists every public API with whether it is tested and documented, and what is
+        left to do.
+      </li>
+    </ul>
+  </section>
 
-  <div class="mb-14">
-    <p class="eyebrow mb-3">Getting Started</p>
-    <h2 class="text-xl font-bold text-gray-900 mb-3 tracking-tight">Quick Start</h2>
-    <p class="text-[15px] text-gray-600 mb-4 leading-relaxed max-w-[62ch]">
-      The official installer sets up the <code class="text-[#0f6b4f] font-semibold">dryad</code>
-      runtime and the <code class="text-[#0f6b4f] font-semibold">oak</code> package manager, and
-      installs <code class="text-[#0f6b4f] font-semibold">dryadup</code> to switch between their
-      versions. It works on Linux and macOS (x86_64 and ARM64); every download is checked against
-      the release's SHA-256 checksums.
-    </p>
-    <pre class="code-block select-text">$ curl -fsSL https://dryadlang.org/install.sh | sh
-$ dryad --version
-$ dryadup install dryad@2.1.0   <span class="text-gray-500 italic"># another version, side by side</span>
-$ dryadup use dryad@2.0.0       <span class="text-gray-500 italic"># switch between installed versions</span>
-$ dryadup update                <span class="text-gray-500 italic"># move to the newest releases</span></pre>
-    <p class="text-sm mt-3 text-gray-600">
-      On Windows, Oak and dryadup are available today (<code>irm https://dryadlang.org/install.ps1 | iex</code>);
-      the Dryad runtime for Windows is still being ported.
-    </p>
-  </div>
+  <section id="install">
+    <h2 class="arule arule--start"><span>install</span></h2>
+    <div class="look">
+      <div class="look-code">
+        <Fragment set:html={codeBoxHtml(install, { lang: 'sh', title: 'linux, macos' })} />
+        <Fragment set:html={codeBoxHtml('> irm https://dryadlang.org/install.ps1 | iex', { lang: 'sh', title: 'windows (oak and dryadup only)' })} />
+        <Fragment set:html={codeBoxHtml(versions, { lang: 'sh', title: 'versions' })} />
+      </div>
+      <div class="look-notes">
+        <p>
+          The installer sets up three programs: <code>dryad</code>, the runtime; <code>oak</code>, the package manager; and
+          <code>dryadup</code>, which installs versions of the other two and switches between them.
+        </p>
+        <p>Every download is checked against the SHA-256 checksums of its release.</p>
+      </div>
+    </div>
+  </section>
 
-  <div class="mb-14">
-    <p class="eyebrow mb-3">Status</p>
-    <h2 class="text-xl font-bold text-gray-900 mb-3 tracking-tight">Project Status</h2>
-    <p class="text-[15px] text-gray-600 mb-3 leading-relaxed max-w-[62ch]">
-      Dryad is currently in <strong>active development</strong> — the language specification
-      is stable, and the <strong>AST interpreter</strong> proof-of-concept is functional.
-      The Bytecode VM and AOT compiler backends are under implementation as specified in
-      the theoretical foundation.
+  <section>
+    <h2 class="arule arule--start"><span>the name</span></h2>
+    <p class="lede">
+      A dryad is a tree spirit. In the old stories it is bound to one tree and lives as long as the tree does. The language
+      takes that picture and not much else: a program starts small and loose and grows where it stands, with nothing about
+      its types or the way it runs fixed in advance.
     </p>
-    <p class="text-[15px] text-gray-600 mb-3 leading-relaxed max-w-[62ch]">
-      <strong>What's ready:</strong> Lexer, parser, AST interpreter, type system, module
-      resolution, native directive FFI, and the full error infrastructure.
-    </p>
-    <p class="text-[15px] text-gray-600 mb-3 leading-relaxed max-w-[62ch]">
-      <strong>In progress:</strong> Stack-based Bytecode VM, IR optimizer, AOT compiler
-      pipeline (ARM64/x86_64), self-hosted standard library, and package manager.
-    </p>
-    <p class="text-[15px] text-gray-600 leading-relaxed max-w-[62ch]">
-      Performance benchmarks will be published once the Bytecode VM and AOT backends
-      reach their first stable release. Watch the <a href="/blog" class="text-[#0f6b4f] no-underline hover:underline font-semibold">blog</a> for updates.
-    </p>
-  </div>
-
-  <div class="pt-10 border-t border-gray-100">
-    <p class="eyebrow mb-3">Design Philosophy</p>
-    <blockquote class="text-base text-gray-700 italic leading-relaxed max-w-[58ch] font-serif">
-      "Clarity over performance: Legibility, syntactic consistency, and clean error messages
-      with suggestions are unconditionally prioritized over obscure runtime optimizations."
-    </blockquote>
-  </div>
-
+  </section>
 </div>
+
+<style>
+  .home section {
+    margin-top: 4.5rem;
+  }
+
+  .home section > h2 {
+    margin-bottom: 1.6rem;
+  }
+
+  .home .intro {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2rem 5ch;
+    margin-top: 2.2rem;
+  }
+
+  @media (min-width: 980px) {
+    .home .intro {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 54ch);
+      align-items: end;
+    }
+  }
+
+  .wordmark pre {
+    margin: 0;
+    overflow: hidden;
+    color: var(--color-bright);
+    font-size: clamp(8px, 2.5vw, 12.5px);
+    font-weight: 400;
+    line-height: 1.05;
+  }
+
+  .tagline {
+    max-width: 62ch;
+    margin-top: 1.4rem;
+    color: var(--color-bright);
+    font-size: 1.0667rem;
+    text-wrap: pretty;
+  }
+
+  .intro-install :global(.acode) {
+    margin: 0 0 0.4em;
+  }
+
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4em 2ch;
+    margin-top: 1.1rem;
+  }
+
+  .look {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1.2rem 4ch;
+  }
+
+  .look :global(.acode) {
+    margin: 0 0 1.2em;
+  }
+
+  .look-notes p {
+    margin-bottom: 1em;
+    text-wrap: pretty;
+  }
+
+  @media (min-width: 900px) {
+    .look {
+      grid-template-columns: minmax(0, 58ch) minmax(0, 1fr);
+    }
+  }
+
+  .facts {
+    display: grid;
+    gap: 0.9em;
+  }
+
+  .fact {
+    display: grid;
+    grid-template-columns: 11ch minmax(0, 1fr);
+    gap: 0 2ch;
+  }
+
+  .fact dt {
+    color: var(--color-dim);
+  }
+
+  .fact dt::after {
+    content: ' .....................';
+    color: var(--color-faint);
+  }
+
+  .fact dt {
+    overflow: hidden;
+    white-space: nowrap;
+  }
+
+  .fact dd {
+    max-width: 76ch;
+    text-wrap: pretty;
+  }
+
+  .modes {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem 2ch;
+    margin: 1.6rem 0;
+  }
+
+  @media (min-width: 900px) {
+    .modes {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+
+  .mode-status {
+    margin-bottom: 0.5em;
+    font-size: 0.9333rem;
+  }
+
+  .mode-command {
+    margin-bottom: 0.7em;
+    color: var(--color-accent);
+  }
+
+  /* Wrap between arguments, never inside "--aot". */
+  .mode-command .word {
+    white-space: nowrap;
+  }
+
+  .mode-text {
+    color: var(--color-fg);
+    font-size: 0.9333rem;
+    text-wrap: pretty;
+  }
+
+  .bars {
+    margin: 1.4rem 0;
+    overflow-x: auto;
+    color: var(--color-fg);
+    line-height: 1.7;
+  }
+
+  .notes {
+    display: grid;
+    gap: 0.7em;
+    max-width: 76ch;
+  }
+
+  .notes li {
+    position: relative;
+    padding-left: 2ch;
+    text-wrap: pretty;
+  }
+
+  .notes li::before {
+    content: '-';
+    position: absolute;
+    left: 0;
+    color: var(--color-dim);
+  }
+
+  .home :global(code) {
+    color: var(--color-accent);
+  }
+
+  .home :global(pre code) {
+    color: inherit;
+  }
+
+  @media (max-width: 640px) {
+    .fact {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .fact dt::after {
+      content: none;
+    }
+  }
+</style>

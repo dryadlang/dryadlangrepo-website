@@ -1,18 +1,18 @@
 ---
-import BaseLayout from "../../layouts/BaseLayout.astro";
-import { docsData } from "../../data/docsData";
-import type { DocSection } from "../../types";
-import type { PdfSection } from "../../components/DownloadPdfButton";
-import DownloadPdfButton from "../../components/DownloadPdfButton";
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import { docsData } from '../../data/docsData';
+import type { DocSection } from '../../types';
+import type { PdfSection } from '../../components/DownloadPdfButton';
+import DownloadPdfButton from '../../components/DownloadPdfButton';
+import { inlineCode } from '../../lib/markdown';
 
 const categories = docsData.reduce((acc: Record<string, DocSection[]>, doc) => {
-  if (!acc[doc.category]) {
-    acc[doc.category] = [];
-  }
-  acc[doc.category].push(doc);
+  (acc[doc.category] ??= []).push(doc);
   return acc;
 }, {} as Record<string, DocSection[]>);
 
+// Markup for the printable book. It has its own stylesheet (see
+// DownloadPdfButton), so it keeps the latex-* class names.
 function renderDocSection(doc: DocSection): string {
   let html = `<p>${doc.content}</p>`;
 
@@ -21,7 +21,7 @@ function renderDocSection(doc: DocSection): string {
       html += `<div class="latex-code">
         <div class="code-title">${snippet.title}</div>
         <pre><code>${snippet.code}</code></pre>
-        ${snippet.description ? `<p class="code-desc">${snippet.description}</p>` : ""}
+        ${snippet.description ? `<p class="code-desc">${snippet.description}</p>` : ''}
       </div>`;
     }
   }
@@ -30,15 +30,10 @@ function renderDocSection(doc: DocSection): string {
     html += `<div class="latex-table">
       <table>
         <thead>
-          <tr>${doc.tableData.headers.map((h) => `<th>${h}</th>`).join("")}</tr>
+          <tr>${doc.tableData.headers.map((h) => `<th>${h}</th>`).join('')}</tr>
         </thead>
         <tbody>
-          ${doc.tableData.rows
-            .map(
-              (row) =>
-                `<tr>${row.map((cell) => `<td>${cell}</td>`).join("")}</tr>`
-            )
-            .join("")}
+          ${doc.tableData.rows.map((row) => `<tr>${row.map((cell) => `<td>${cell}</td>`).join('')}</tr>`).join('')}
         </tbody>
       </table>
     </div>`;
@@ -54,47 +49,78 @@ const pdfSections: PdfSection[] = docsData.map((doc, i) => ({
 }));
 ---
 
-<BaseLayout title="Documentation" description="Complete documentation for the Dryad programming language — type system, execution model, module system, concurrency, FFI, and more." wide>
-  <div>
-    <h1 class="text-2xl md:text-3xl font-extrabold text-gray-900 mb-2 tracking-tight">Documentation</h1>
-    <p class="text-[15px] text-gray-600 mb-10 leading-relaxed max-w-[62ch]">
-      The official Dryad language documentation. Browse by category or use the sidebar
-      on individual pages for quick navigation between sections.
-    </p>
-    <div class="mb-12 flex justify-center">
-      <DownloadPdfButton
-        client:visible
-        sections={pdfSections}
-        bookTitle="Dryad Documentation"
-        bookSubtitle="Complete Language Reference"
-        version="1.0"
-        date="June 2026"
-        description="The complete Dryad programming language documentation — introduction, lexical structure, type system, operators, control flow, functions and classes, module system, execution model, runtime architecture, error codes, bytecode, AOT compilation, paradigms, formal grammar, and performance considerations."
-        filename="dryad-documentation.pdf"
-      />
-    </div>
+<BaseLayout
+  title="Documentation"
+  description="The Dryad language reference: syntax, types, operators, control flow, functions and classes, modules, the execution model, the runtime and the standard library."
+  wide
+>
+  <h1 class="page-title">Documentation</h1>
+  <p class="lede intro">
+    The language reference: {docsData.length} sections, in reading order. It describes Dryad as designed, and the released
+    binary does not implement all of it yet. <code>match</code>, template strings and exception handling are among the
+    known gaps.
+  </p>
+  <p class="intro-actions">
+    <DownloadPdfButton
+      client:visible
+      sections={pdfSections}
+      bookTitle="Dryad Documentation"
+      bookSubtitle="Complete Language Reference"
+      version="1.0"
+      date="June 2026"
+      description="The complete Dryad programming language documentation — introduction, lexical structure, type system, operators, control flow, functions and classes, module system, execution model, runtime architecture, error codes, bytecode, AOT compilation, paradigms, formal grammar, and performance considerations."
+      filename="dryad-documentation.pdf"
+    />
+    <a class="abtn" href="/stdlib">standard library</a>
+    <a class="abtn" href="/conventions">formal conventions</a>
+  </p>
 
-    <div class="grid sm:grid-cols-2 gap-x-10 gap-y-10">
-      {Object.entries(categories).map(([category, sections]) => (
-        <div>
-          <p class="eyebrow mb-3">{category}</p>
-          <div class="flex flex-col">
-            {sections.map((section) => (
-              <a
-                href={`/docs/${section.id}`}
-                class="group block no-underline py-2.5 border-b border-gray-100"
-              >
-                <h3 class="text-[15px] font-semibold text-gray-900 group-hover:text-[#0f6b4f] transition-colors">
-                  {section.title}
-                </h3>
-                <p class="text-[13px] text-gray-500 mt-0.5 leading-relaxed line-clamp-2">
-                  {section.content}
-                </p>
-              </a>
-            ))}
-          </div>
+  <div class="index-grid">
+    {Object.entries(categories).map(([category, sections]) => (
+      <section>
+        <h2 class="arule arule--start"><span>{category}</span></h2>
+        <div class="listing">
+          {sections.map((section) => (
+            <a href={`/docs/${section.id}`}>
+              <span class="listing-title">{section.title}</span>
+              <span class="listing-note" set:html={inlineCode(section.content)} />
+            </a>
+          ))}
         </div>
-      ))}
-    </div>
+      </section>
+    ))}
   </div>
 </BaseLayout>
+
+<style>
+  .intro {
+    margin-top: 1.2rem;
+  }
+
+  .intro :global(code) {
+    color: var(--color-accent);
+  }
+
+  .intro-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4em 2ch;
+    margin: 1.4rem 0 3rem;
+  }
+
+  .index-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2.6rem 5ch;
+  }
+
+  .index-grid h2 {
+    margin-bottom: 0.4rem;
+  }
+
+  @media (min-width: 860px) {
+    .index-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+</style>

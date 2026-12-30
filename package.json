@@ -11,7 +11,9 @@
     "lint": "tsc --noEmit",
     "sync:stdlib": "node scripts/sync-stdlib-docs.mjs",
     "check:stdlib": "node scripts/sync-stdlib-docs.mjs --check",
-    "test": "node --test test/*.test.mjs"
+    "test": "node --test test/*.test.mjs",
+    "test:unit": "vitest run",
+    "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
     "@astrojs/react": "^4.2.7",

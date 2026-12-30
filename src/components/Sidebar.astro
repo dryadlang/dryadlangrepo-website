@@ -8,36 +8,27 @@ export interface Props {
 
 const { selectedDocId } = Astro.props;
 
-// Group documentation sections by their corresponding categories
+// Group documentation sections by category, in the order they are written.
 const categories = docsData.reduce((acc: Record<string, DocSection[]>, doc) => {
-  if (!acc[doc.category]) {
-    acc[doc.category] = [];
-  }
-  acc[doc.category].push(doc);
+  (acc[doc.category] ??= []).push(doc);
   return acc;
 }, {} as Record<string, DocSection[]>);
+
+const shortTitle = (title: string) => title.replace(/^\d+(\.\d+)?\s+/, '');
 ---
 
-<!-- Mobile: collapsed accordion so the nav doesn't push content below the fold -->
-<details class="lg:hidden mb-8 border border-gray-200">
-  <summary class="cursor-pointer select-none px-4 py-3 text-xs font-bold uppercase tracking-wider text-gray-500 flex items-center justify-between">
-    All sections
-    <span class="text-gray-400">&#9662;</span>
-  </summary>
-  <nav class="px-4 pb-4 pt-1 text-sm">
+<!-- Small screens: folded away so the page starts with its content. -->
+<details class="side-fold">
+  <summary>all sections</summary>
+  <nav aria-label="Documentation sections">
     {Object.entries(categories).map(([category, sections]) => (
-      <div class="mb-4">
-        <p class="eyebrow mb-1.5">{category}</p>
-        <div class="flex flex-col">
+      <div class="side-group">
+        <p class="eyebrow">{category}</p>
+        <div class="twigs">
           {sections.map((section) => (
-            <a
-              href={`/docs/${section.id}`}
-              class:list={[
-                "no-underline py-1",
-                section.id === selectedDocId ? "is-current" : "text-gray-600 hover:text-[#0f6b4f]",
-              ]}
-            >
-              {section.title.replace(/^\d+(\.\d+)?\s+/, "")}
+            <a href={`/docs/${section.id}`} class:list={['twig-link', section.id === selectedDocId && 'is-current']}>
+              <span class="twig" aria-hidden="true"></span>
+              <span>{shortTitle(section.title)}</span>
             </a>
           ))}
         </div>
@@ -46,24 +37,21 @@ const categories = docsData.reduce((acc: Record<string, DocSection[]>, doc) => {
   </nav>
 </details>
 
-<!-- Desktop: persistent sticky rail -->
-<aside class="hidden lg:block w-[220px] shrink-0">
-  <nav class="sticky top-24 text-sm pb-12 max-h-[calc(100vh-7rem)] overflow-y-auto pr-2">
+<!-- Wide screens: a tree of sections that stays put while the page scrolls. -->
+<aside class="side-rail">
+  <nav aria-label="Documentation sections">
     {Object.entries(categories).map(([category, sections]) => (
-      <div class="mb-6">
-        <p class="eyebrow mb-2">{category}</p>
-        <div class="flex flex-col gap-0.5">
+      <div class="side-group">
+        <p class="eyebrow">{category}</p>
+        <div class="twigs">
           {sections.map((section) => (
             <a
               href={`/docs/${section.id}`}
-              class:list={[
-                "no-underline leading-snug py-0.5 pl-3 -ml-px border-l-2",
-                section.id === selectedDocId
-                  ? "is-current border-l-[var(--color-accent)]"
-                  : "text-gray-500 border-l-transparent hover:text-gray-900 hover:border-l-gray-300",
-              ]}
+              class:list={['twig-link', section.id === selectedDocId && 'is-current']}
+              aria-current={section.id === selectedDocId ? 'page' : undefined}
             >
-              {section.title.replace(/^\d+(\.\d+)?\s+/, "")}
+              <span class="twig" aria-hidden="true"></span>
+              <span>{shortTitle(section.title)}</span>
             </a>
           ))}
         </div>
@@ -71,3 +59,68 @@ const categories = docsData.reduce((acc: Record<string, DocSection[]>, doc) => {
     ))}
   </nav>
 </aside>
+
+<style>
+  .side-group {
+    margin-bottom: 1.1em;
+  }
+
+  .side-rail {
+    display: none;
+    flex: none;
+    width: 30ch;
+    font-size: 0.9333rem;
+  }
+
+  .side-rail nav {
+    position: sticky;
+    top: 1.5rem;
+    max-height: calc(100vh - 3rem);
+    overflow-y: auto;
+    padding-right: 1ch;
+    scrollbar-width: thin;
+  }
+
+  .side-fold {
+    margin-bottom: 2rem;
+  }
+
+  .side-fold summary {
+    display: inline-block;
+    padding: 0.4em 0;
+    color: var(--color-fg);
+    cursor: pointer;
+    list-style: none;
+  }
+
+  .side-fold summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .side-fold summary::before {
+    content: '[+] ';
+    color: var(--color-accent);
+  }
+
+  .side-fold[open] summary::before {
+    content: '[-] ';
+  }
+
+  .side-fold nav {
+    padding-top: 0.8em;
+  }
+
+  .side-fold .twig-link {
+    padding-block: 0.35em;
+  }
+
+  @media (min-width: 1024px) {
+    .side-rail {
+      display: block;
+    }
+
+    .side-fold {
+      display: none;
+    }
+  }
+</style>

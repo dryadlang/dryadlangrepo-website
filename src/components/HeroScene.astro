@@ -1,0 +1,253 @@
+---
+// The home page's header scene: a bonsai grown from a fresh seed on every
+// visit, standing in a small dithered landscape. All of it is text in two
+// <pre> elements. The landscape is recomputed a few times a second (drifting
+// mist, a light that follows the pointer, a ripple where you click); the tree
+// is drawn once it has finished growing.
+import { createScene, renderField, renderTree, treeCover } from '../lib/ascii/scene';
+
+// Only seen with scripts off: one scene, rendered at build time.
+const still = createScene({ cols: 112, rows: 22, seed: 12 });
+const stillField = renderField(still, { time: 0, covered: treeCover(still) });
+const stillTree = renderTree(still);
+---
+
+<div class="scene" data-scene>
+  <pre class="scene-layer scene-field" aria-hidden="true"></pre>
+  <pre class="scene-layer scene-tree" aria-hidden="true"></pre>
+  <noscript>
+    <pre class="scene-layer scene-field" aria-hidden="true">{stillField}</pre>
+    <pre class="scene-layer scene-tree" aria-hidden="true" set:html={stillTree} />
+  </noscript>
+  <span class="scene-probe" aria-hidden="true">0000000000</span>
+</div>
+<p class="scene-caption meta">
+  <span data-scene-label>A bonsai, drawn in characters.</span>
+  <button type="button" class="abtn abtn--quiet" data-scene-regrow hidden>grow another</button>
+</p>
+
+<script>
+  import { randomSeed, seedFromQuery } from '../lib/ascii/prng';
+  import { RIPPLE_LIFE, createScene, renderField, renderTree, treeCover, type Pointer, type Scene } from '../lib/ascii/scene';
+
+  const GROWTH_TICKS_PER_SECOND = 15;
+  // A low frame rate is cheaper and suits dithering: the pattern steps, it does not smear.
+  const FRAME_MS = 1000 / 13;
+  const FIREFLIES = 5;
+
+  function mount(root: HTMLElement): void {
+    const field = root.querySelector<HTMLElement>('.scene-field');
+    const tree = root.querySelector<HTMLElement>('.scene-tree');
+    const probe = root.querySelector<HTMLElement>('.scene-probe');
+    const label = document.querySelector<HTMLElement>('[data-scene-label]');
+    const regrow = document.querySelector<HTMLButtonElement>('[data-scene-regrow]');
+    if (!field || !tree || !probe) return;
+
+    const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+    let scene: Scene;
+    let cover: Uint8Array | null = null;
+    let grownAt = 0;
+    let settled = false;
+    let pointer: Pointer | null = null;
+    let ripples: { x: number; y: number; born: number }[] = [];
+    let visible = true;
+    let lastFrame = 0;
+
+    function measure(): { cols: number; rows: number; cellWidth: number; cellHeight: number } {
+      const cellWidth = probe!.getBoundingClientRect().width / 10 || 8;
+      const rows = Number(getComputedStyle(root).getPropertyValue('--rows')) || 22;
+      return {
+        cols: Math.max(24, Math.floor(root.clientWidth / cellWidth)),
+        rows,
+        cellWidth,
+        cellHeight: root.clientHeight / rows,
+      };
+    }
+
+    function plant(seed: number, restart: boolean): void {
+      const { cols, rows } = measure();
+      scene = createScene({ cols, rows, seed });
+      if (restart) {
+        grownAt = performance.now();
+        ripples = [];
+      }
+      settled = false;
+      if (label) {
+        label.innerHTML = `bonsai <a href="?seed=${seed}" title="A link that grows this same tree again">#${seed}</a>, grown for this visit.`;
+      }
+      draw(performance.now());
+    }
+
+    function draw(now: number): void {
+      const tick = calm.matches ? Infinity : ((now - grownAt) / 1000) * GROWTH_TICKS_PER_SECOND;
+      if (!settled) {
+        tree!.innerHTML = renderTree(scene, tick);
+        cover = treeCover(scene, tick);
+        settled = tick > scene.bonsai.duration;
+      }
+      ripples = ripples.filter((ripple) => now - ripple.born < RIPPLE_LIFE * 1000);
+      field!.textContent = renderField(scene, {
+        time: calm.matches ? 0 : now / 1000,
+        pointer,
+        ripples: ripples.map((ripple) => ({ x: ripple.x, y: ripple.y, age: (now - ripple.born) / 1000 })),
+        covered: cover,
+      });
+    }
+
+    function loop(now: number): void {
+      requestAnimationFrame(loop);
+      if (!visible || calm.matches || now - lastFrame < FRAME_MS) return;
+      lastFrame = now;
+      draw(now);
+    }
+
+    function toCell(event: PointerEvent): Pointer {
+      const box = root.getBoundingClientRect();
+      const { cellWidth, cellHeight } = measure();
+      return { x: (event.clientX - box.left) / cellWidth, y: (event.clientY - box.top) / cellHeight };
+    }
+
+    root.addEventListener('pointermove', (event) => {
+      if (event.pointerType !== 'touch') pointer = toCell(event);
+    });
+    root.addEventListener('pointerleave', () => {
+      pointer = null;
+    });
+    root.addEventListener('pointerdown', (event) => {
+      if (calm.matches) return;
+      const cell = toCell(event);
+      ripples.push({ x: cell.x, y: cell.y, born: performance.now() });
+    });
+
+    new IntersectionObserver((entries) => {
+      visible = entries[entries.length - 1].isIntersecting;
+    }).observe(root);
+
+    // Re-fit to the column count when the width changes, keeping the same tree.
+    let fitted = measure().cols;
+    new ResizeObserver(() => {
+      const { cols } = measure();
+      if (cols === fitted) return;
+      fitted = cols;
+      plant(scene.seed, false);
+    }).observe(root);
+
+    calm.addEventListener('change', () => plant(scene.seed, false));
+
+    if (regrow) {
+      regrow.hidden = false;
+      regrow.addEventListener('click', () => plant(randomSeed(), true));
+    }
+
+    // Fireflies: a few glyphs that drift on their own, placed at random.
+    for (let i = 0; i < FIREFLIES; i++) {
+      const fly = document.createElement('span');
+      fly.className = 'scene-firefly';
+      fly.setAttribute('aria-hidden', 'true');
+      fly.textContent = '*';
+      fly.style.left = `${8 + Math.random() * 84}%`;
+      fly.style.top = `${30 + Math.random() * 45}%`;
+      fly.style.animationDuration = `${7 + Math.random() * 8}s`;
+      fly.style.animationDelay = `${-Math.random() * 10}s`;
+      root.appendChild(fly);
+    }
+
+    plant(seedFromQuery(window.location.search) ?? randomSeed(), true);
+    requestAnimationFrame(loop);
+  }
+
+  const root = document.querySelector<HTMLElement>('[data-scene]');
+  if (root) mount(root);
+</script>
+
+<style is:global>
+  .scene {
+    --rows: 22;
+    position: relative;
+    height: calc(var(--rows) * 1em);
+    overflow: hidden;
+    font-size: 14px;
+    line-height: 1;
+    cursor: crosshair;
+    user-select: none;
+    touch-action: pan-y;
+  }
+
+  .scene-layer {
+    position: absolute;
+    inset: 0;
+    margin: 0;
+    overflow: hidden;
+    font-size: inherit;
+    line-height: 1;
+    letter-spacing: 0;
+    white-space: pre;
+  }
+
+  .scene-field {
+    color: var(--color-faint);
+  }
+
+  .scene-tree {
+    color: var(--color-fg);
+    pointer-events: none;
+  }
+
+  .scene-probe {
+    position: absolute;
+    visibility: hidden;
+    white-space: pre;
+  }
+
+  .scene-firefly {
+    position: absolute;
+    color: var(--color-ember);
+    opacity: 0;
+    pointer-events: none;
+    animation: firefly 9s steps(12) infinite;
+  }
+
+  @keyframes firefly {
+    0% {
+      opacity: 0;
+      transform: translate(0, 0);
+    }
+    15% {
+      opacity: 1;
+    }
+    45% {
+      opacity: 0.2;
+      transform: translate(4ch, -2em);
+    }
+    60% {
+      opacity: 1;
+    }
+    100% {
+      opacity: 0;
+      transform: translate(-3ch, -4em);
+    }
+  }
+
+  .scene-caption {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0 2ch;
+    margin-top: 0.4em;
+  }
+
+  @media (max-width: 640px) {
+    .scene {
+      --rows: 18;
+      font-size: 11px;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .scene-firefly {
+      display: none;
+    }
+  }
+</style>
