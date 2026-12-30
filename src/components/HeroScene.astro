@@ -14,16 +14,21 @@
 // pointer and flows back like a fluid, fairies bolt from a click, frogs leap
 // away from one, and on a windy day a click on the middle tree shakes leaves
 // off it.
+//
+// On a few dates of the year the scene keeps the day: snow and lights at
+// Christmas, fireworks at New Year, lanterns and bats on Halloween, eggs and
+// a hare at Easter. The date is the visitor's; `?event=` overrides it.
 import { createScene, renderFrame } from '../lib/ascii/scene';
 
 // Only seen with scripts off: one scene, rendered at build time.
 const still = renderFrame(createScene({ cols: 112, rows: 22, seed: 12, mood: 'day' }), { time: 2 });
 ---
 
-<div class="scene" data-scene data-mood="day">
+<div class="scene" data-scene data-mood="day" data-occasion="none">
   <pre class="scene-layer scene-dots scene-field" data-layer="field" aria-hidden="true"></pre>
   <pre class="scene-layer scene-dots scene-light" data-layer="light" aria-hidden="true"></pre>
   <pre class="scene-layer scene-dots scene-sky" data-layer="sky" aria-hidden="true"></pre>
+  <pre class="scene-layer scene-dots scene-festive" data-layer="festive" aria-hidden="true"></pre>
   <pre class="scene-layer scene-dots scene-forest" data-layer="forest" aria-hidden="true"></pre>
   <pre class="scene-layer scene-dots scene-wood" data-layer="wood" aria-hidden="true"></pre>
   <pre class="scene-layer scene-glyphs" data-layer="glyphs" aria-hidden="true"></pre>
@@ -50,6 +55,7 @@ const still = renderFrame(createScene({ cols: 112, rows: 22, seed: 12, mood: 'da
 <script>
   import { CLICK_MEMORY } from '../lib/ascii/clicks';
   import { Flow } from '../lib/ascii/flow';
+  import { OCCASION_PHRASE, moodForOccasion, occasionFromQuery, occasionOn } from '../lib/ascii/occasions';
   import { randomSeed, seedFromQuery } from '../lib/ascii/prng';
   import { createScene, renderFrame, type Frame, type Pointer, type Scene } from '../lib/ascii/scene';
   import { MOOD_PHRASE, moodFromQuery, moodFromSeed, nextMood, type Mood } from '../lib/ascii/weather';
@@ -57,7 +63,7 @@ const still = renderFrame(createScene({ cols: 112, rows: 22, seed: 12, mood: 'da
   const GROWTH_TICKS_PER_SECOND = 15;
   // A low frame rate is cheaper and suits dithering: the pattern steps, it does not smear.
   const FRAME_MS = 1000 / 13;
-  const LAYERS = ['field', 'light', 'sky', 'forest', 'wood', 'glyphs', 'sparks'] as const;
+  const LAYERS = ['field', 'light', 'sky', 'festive', 'forest', 'wood', 'glyphs', 'sparks'] as const;
 
   function mount(root: HTMLElement): void {
     const layers = new Map<string, HTMLElement>();
@@ -73,6 +79,12 @@ const still = renderFrame(createScene({ cols: 112, rows: 22, seed: 12, mood: 'da
     if (layers.size !== LAYERS.length || !probe || !dotsProbe) return;
 
     const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+    // The day is asked once, when the page loads. A link can name an occasion or turn the day's off.
+    const asked = occasionFromQuery(window.location.search);
+    const occasion = asked === undefined ? occasionOn(new Date()) : asked;
+    // An occasion has weather that suits it; otherwise the seed picks.
+    const moodOf = (seed: number): Mood => (occasion ? moodForOccasion(occasion, seed) : moodFromSeed(seed));
 
     let scene: Scene;
     let grownAt = 0;
@@ -110,18 +122,24 @@ const still = renderFrame(createScene({ cols: 112, rows: 22, seed: 12, mood: 'da
     // `restart` grows the tree again from nothing; otherwise it stays as tall as it was.
     function plant(seed: number, mood: Mood, restart: boolean): void {
       const { cols, rows } = measure();
-      scene = createScene({ cols, rows, seed, mood });
+      scene = createScene({ cols, rows, seed, mood, occasion });
       flow = mood === 'fog' ? new Flow(cols, rows) : null;
       before = null;
       root.dataset.mood = mood;
+      root.dataset.occasion = occasion ?? 'none';
       if (restart) {
         grownAt = performance.now();
         clicks = [];
       }
       if (label) {
         // The seed picks the weather; the link only names it when it was changed by hand.
-        const query = mood === moodFromSeed(seed) ? `?seed=${seed}` : `?seed=${seed}&mood=${mood}`;
-        label.innerHTML = `tree <a href="${query}" title="A link that grows this same tree again">#${seed}</a>, ${MOOD_PHRASE[mood]}.`;
+        // An occasion is always named, so the link shows the same scene on any other day.
+        let query = `?seed=${seed}`;
+        if (occasion || mood !== moodFromSeed(seed)) query += `&mood=${mood}`;
+        if (occasion) query += `&event=${occasion}`;
+        else if (asked === null) query += '&event=none';
+        const day = occasion ? `, ${OCCASION_PHRASE[occasion]}` : '';
+        label.innerHTML = `tree <a href="${query}" title="A link that grows this same tree again">#${seed}</a>, ${MOOD_PHRASE[mood]}${day}.`;
       }
       draw(performance.now());
     }
@@ -207,7 +225,7 @@ const still = renderFrame(createScene({ cols: 112, rows: 22, seed: 12, mood: 'da
       regrow.hidden = false;
       regrow.addEventListener('click', () => {
         const seed = randomSeed();
-        plant(seed, moodFromSeed(seed), true);
+        plant(seed, moodOf(seed), true);
       });
     }
     if (weather) {
@@ -217,7 +235,7 @@ const still = renderFrame(createScene({ cols: 112, rows: 22, seed: 12, mood: 'da
 
     alignDots();
     const seed = seedFromQuery(window.location.search) ?? randomSeed();
-    plant(seed, moodFromQuery(window.location.search) ?? moodFromSeed(seed), true);
+    plant(seed, moodFromQuery(window.location.search) ?? moodOf(seed), true);
     requestAnimationFrame(loop);
   }
 
@@ -326,6 +344,16 @@ const still = renderFrame(createScene({ cols: 112, rows: 22, seed: 12, mood: 'da
     color: var(--ink-sky);
   }
 
+  /* Snow is white and fireworks are gold, whatever the weather. */
+  .scene-festive {
+    color: var(--color-bright);
+  }
+
+  .scene[data-occasion='newyear'] .scene-festive {
+    color: color-mix(in srgb, var(--color-rust) 60%, var(--color-ember));
+    font-weight: 700;
+  }
+
   .scene-forest {
     color: var(--ink-far-wood);
   }
@@ -383,6 +411,42 @@ const still = renderFrame(createScene({ cols: 112, rows: 22, seed: 12, mood: 'da
 
   .scene .k-gust {
     color: var(--ink-leaf);
+  }
+
+  /* What an occasion adds. The colours are the site's own three accents. */
+  .scene .k-bulb-a,
+  .scene .k-egg-a,
+  .scene .k-lantern {
+    color: var(--color-rust);
+    font-weight: 700;
+  }
+
+  .scene .k-bulb-b,
+  .scene .k-egg-b,
+  .scene .k-star,
+  .scene .k-flame {
+    color: var(--color-ember);
+    font-weight: 700;
+  }
+
+  .scene .k-bulb-c,
+  .scene .k-egg-c,
+  .scene .k-hare {
+    color: var(--color-bright);
+    font-weight: 700;
+  }
+
+  .scene .k-flame-low {
+    color: color-mix(in srgb, var(--color-ember) 55%, var(--color-bg));
+  }
+
+  .scene .k-stalk {
+    color: var(--color-accent);
+  }
+
+  .scene .k-bat {
+    color: var(--color-fg);
+    font-weight: 700;
   }
 
   /* Toadstools glow a little after dark. */

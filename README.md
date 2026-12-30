@@ -51,6 +51,21 @@ pieces live in two places:
   long ago. Fog is the exception. The pointer parts it like a fluid, and a
   fluid has to remember where it was, so it has a small solver with state of
   its own (`flow.ts`). With reduced motion none of this runs.
+- On a few dates the scene keeps the day (`occasions.ts`). An occasion adds
+  decorations and changes nothing else; the date is the visitor's own, read
+  when the page loads.
+
+  | occasion | days | what is added |
+  |---|---|---|
+  | New Year | 31 December, 1 January | fireworks; a click sends up one more |
+  | Easter | Good Friday to Easter Monday | painted eggs in the grass, a hare hopping by |
+  | Halloween | 29 to 31 October | carved lanterns on the ground, bats overhead |
+  | Christmas | 20 to 26 December | snow, lights on the middle tree, a star on top |
+
+  `?event=newyear|easter|halloween|christmas` shows one on any day, and
+  `?event=none` turns the day's one off. To add an occasion: a name and its
+  days in `occasionOn`, the weather that suits it, and what it draws in
+  `celebrate`.
 - The home page's scene is drawn in two kinds of text on one grid. Leaves and
   creatures are ordinary characters. Wood, light, soil and rain are Braille
   patterns (U+2800 to U+28FF): each is a 2x4 block of dots, so those layers
