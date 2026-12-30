@@ -3,8 +3,11 @@ import BaseLayout from '../layouts/BaseLayout.astro';
 import HomeView from '../components/HomeView.astro';
 ---
 
-<BaseLayout title="Home" description="Dryad is a multi-paradigm dynamically typed programming language. Hybrid execution — AST interpreter, Bytecode VM, AOT native. Explore the spec, docs, and blog." url="" type="website">
-  <div>
-    <HomeView />
-  </div>
+<BaseLayout
+  title="Home"
+  description="Dryad is a small dynamic programming language with three ways to run the same source: an interpreter, a bytecode VM and an experimental ahead-of-time compiler. Docs, standard library reference and blog."
+  wide
+  home
+>
+  <HomeView />
 </BaseLayout>

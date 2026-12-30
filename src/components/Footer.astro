@@ -1,16 +1,89 @@
-<footer class="w-full mt-20 py-10 text-xs text-gray-400 border-t border-gray-100">
-  <div class="max-w-5xl mx-auto px-5 md:px-8 text-center">
-    <p class="mb-2">
-      <a href="/" class="text-gray-500 no-underline hover:text-[#0f6b4f] hover:underline">DRYADlang</a>
-      <span class="text-gray-300 mx-1.5">·</span>
-      <a href="/docs" class="text-gray-500 no-underline hover:text-[#0f6b4f] hover:underline">Docs</a>
-      <span class="text-gray-300 mx-1.5">·</span>
-      <a href="/conventions" class="text-gray-500 no-underline hover:text-[#0f6b4f] hover:underline">Conventions</a>
-      <span class="text-gray-300 mx-1.5">·</span>
-      <a href="/blog" class="text-gray-500 no-underline hover:text-[#0f6b4f] hover:underline">Blog</a>
-      <span class="text-gray-300 mx-1.5">·</span>
-      <a href="https://github.com" target="_blank" rel="noopener noreferrer" class="text-gray-500 no-underline hover:text-[#0f6b4f] hover:underline">GitHub</a>
-    </p>
-    <p>&copy; 2026 Dryad Programming Language Team</p>
+---
+import { ditherChar } from '../lib/ascii/dither';
+import { fbm } from '../lib/ascii/noise';
+
+// A strip of soil under every page: a vertical gradient with some noise in
+// it, dithered into characters once at build time.
+const COLS = 240;
+const ROWS = 4;
+const soil: string[] = [];
+for (let y = 0; y < ROWS; y++) {
+  let line = '';
+  for (let x = 0; x < COLS; x++) {
+    const depth = y / (ROWS - 1);
+    line += ditherChar(0.06 + depth * 0.6 + (fbm(x * 0.09, y * 0.5, 17, 2) - 0.5) * 0.4, x, y);
+  }
+  soil.push(line);
+}
+
+const links = [
+  { href: '/docs', label: 'docs' },
+  { href: '/stdlib', label: 'stdlib' },
+  { href: '/conventions', label: 'conventions' },
+  { href: '/blog', label: 'blog' },
+  { href: '/coverage', label: 'coverage' },
+  { href: 'https://github.com/dryadlang', label: 'github', external: true },
+];
+---
+
+<footer class="site-footer">
+  <div class="wrap">
+    <div class="arule" aria-hidden="true"></div>
+    <div class="footer-row">
+      <nav class="footer-links" aria-label="Footer">
+        {links.map((link) => (
+          <a href={link.href} {...(link.external ? { target: '_blank', rel: 'noopener noreferrer' } : {})}>{link.label}</a>
+        ))}
+      </nav>
+      <button type="button" class="abtn abtn--quiet" id="open-shortcuts">? shortcuts</button>
+    </div>
+    <p class="meta">&copy; 2026 Dryad Programming Language Team. The tree at the top is grown fresh on each visit.</p>
   </div>
+  <pre class="soil" aria-hidden="true">{soil.join('\n')}</pre>
 </footer>
+
+<script>
+  document.getElementById('open-shortcuts')?.addEventListener('click', () => {
+    window.dispatchEvent(new Event('open-shortcuts'));
+  });
+</script>
+
+<style>
+  .site-footer {
+    margin-top: 6rem;
+  }
+
+  .footer-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5em 3ch;
+    padding: 0.9em 0 0.3em;
+  }
+
+  .footer-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.2em 3ch;
+  }
+
+  .footer-links a {
+    color: var(--color-dim);
+    text-decoration: none;
+  }
+
+  .footer-links a:hover {
+    background: var(--color-accent);
+    color: var(--color-bg);
+  }
+
+  .soil {
+    margin: 2.2rem 0 0;
+    overflow: hidden;
+    color: var(--color-faint);
+    line-height: 1;
+    text-align: center;
+    user-select: none;
+  }
+</style>

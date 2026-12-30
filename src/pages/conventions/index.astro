@@ -1,85 +1,125 @@
 ---
-import BaseLayout from "../../layouts/BaseLayout.astro";
-import { conventionsData } from "../../data/conventionsData";
-import type { ConventionBlock } from "../../data/conventionsData";
-import type { PdfSection } from "../../components/DownloadPdfButton";
-import DownloadPdfButton from "../../components/DownloadPdfButton";
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import { conventionsData } from '../../data/conventionsData';
+import type { ConventionBlock } from '../../data/conventionsData';
+import type { PdfSection } from '../../components/DownloadPdfButton';
+import DownloadPdfButton from '../../components/DownloadPdfButton';
+import { asciiBoxHtml } from '../../lib/ascii/box';
+import { codeBoxHtml, keepInlineTags, wrapTables } from '../../lib/markdown';
 
-function renderBlock(block: ConventionBlock, sectionNum: string): string {
+// Markup for the printable book. It has its own stylesheet (see
+// DownloadPdfButton), so it keeps the latex-* class names.
+function renderBlock(block: ConventionBlock): string {
   switch (block.type) {
-    case "paragraph":
+    case 'paragraph':
       return `<p>${block.content}</p>`;
 
-    case "definition":
+    case 'definition':
       return `<div class="latex-definition">
         <div class="label">Definition <span class="label-id">${block.id}</span></div>
         <p>${block.content}</p>
       </div>`;
 
-    case "axiom":
+    case 'axiom':
       return `<div class="latex-axiom">
         <div class="label">Axiom <span class="label-id">${block.id}</span></div>
         <p>${block.content}</p>
       </div>`;
 
-    case "property":
+    case 'property':
       return `<div class="latex-property">
         <div class="label">Property <span class="label-id">${block.id}</span></div>
         <p>${block.content}</p>
       </div>`;
 
-    case "note":
+    case 'note':
       return `<div class="latex-note">
         <div class="label">Note</div>
         <p>${block.content}</p>
       </div>`;
 
-    case "code":
+    case 'code':
       return `<div class="latex-code">
         <div class="code-title">${block.title}</div>
         <pre><code>${block.code}</code></pre>
-        ${block.description ? `<p class="code-desc">${block.description}</p>` : ""}
+        ${block.description ? `<p class="code-desc">${block.description}</p>` : ''}
       </div>`;
 
-    case "table":
+    case 'table':
       return `<div class="latex-table">
         <table>
           <thead>
-            <tr>${block.headers.map((h) => `<th>${h}</th>`).join("")}</tr>
+            <tr>${block.headers.map((h) => `<th>${h}</th>`).join('')}</tr>
           </thead>
           <tbody>
-            ${block.rows
-              .map(
-                (row) =>
-                  `<tr>${row.map((cell) => `<td>${cell}</td>`).join("")}</tr>`
-              )
-              .join("")}
+            ${block.rows.map((row) => `<tr>${row.map((cell) => `<td>${cell}</td>`).join('')}</tr>`).join('')}
           </tbody>
         </table>
       </div>`;
   }
 }
 
+// The same blocks for the screen: statements sit in ASCII frames labelled
+// with their kind and number, code is highlighted, tables are ruled.
+function renderOnScreen(block: ConventionBlock): string {
+  switch (block.type) {
+    case 'paragraph':
+      return `<p>${keepInlineTags(block.content)}</p>`;
+
+    case 'definition':
+    case 'axiom':
+    case 'property':
+      return asciiBoxHtml({
+        title: `${block.type} ${block.id}: ${block.title}`,
+        className: `statement statement--${block.type}`,
+        body: `<p>${keepInlineTags(block.content)}</p>`,
+      });
+
+    case 'note':
+      return asciiBoxHtml({
+        title: 'note',
+        className: 'statement statement--note',
+        body: `<p>${keepInlineTags(block.content)}</p>`,
+      });
+
+    case 'code':
+      return (
+        codeBoxHtml(block.code, { lang: 'dryad', title: block.title, numbered: true }) +
+        (block.description ? `<p class="acode-note">${keepInlineTags(block.description)}</p>` : '')
+      );
+
+    case 'table':
+      return wrapTables(
+        `<table><thead><tr>${block.headers.map((h) => `<th>${keepInlineTags(h)}</th>`).join('')}</tr></thead>` +
+          `<tbody>${block.rows
+            .map((row) => `<tr>${row.map((cell) => `<td>${keepInlineTags(cell)}</td>`).join('')}</tr>`)
+            .join('')}</tbody></table>`,
+      );
+  }
+}
+
 const pdfSections: PdfSection[] = conventionsData.map((sec) => ({
   number: sec.number,
   title: sec.title,
-  html: sec.blocks.map((b) => renderBlock(b, sec.number)).join("\n"),
+  html: sec.blocks.map((b) => renderBlock(b)).join('\n'),
 }));
 ---
 
-<BaseLayout title="Dryad Conventions" description="The formal specification of the Dryad programming language — syntax, type system, execution model, concurrency, FFI, and runtime architecture. The authoritative reference for implementors." wide>
-  <div class="latex-body max-w-3xl mx-auto">
-    <!-- Cover -->
-    <div class="latex-cover">
-      <h1>Dryad Conventions</h1>
-      <p class="subtitle">Language Specification and Theoretical Foundation</p>
-      <p class="meta">Version 1.0 &middot; May 2026 &middot; Draft Specification</p>
-      <p class="meta" style="margin-top:0.25rem;">
-        This document defines the formal conventions, syntax, semantics, and execution model of the Dryad programming language.
-        It serves as the authoritative reference for language implementors and advanced users,
-        analogous to the ECMAScript specification for JavaScript.
+<BaseLayout
+  title="Dryad Conventions"
+  description="The formal specification of the Dryad programming language: syntax, type system, execution model, concurrency, FFI and runtime architecture. The reference for implementors."
+>
+  <div class="spec">
+    <header class="spec-cover">
+      <p class="meta">Version 1.0 · May 2026 · Draft Specification</p>
+      <h1 class="page-title">Dryad Conventions</h1>
+      <p class="spec-subtitle">Language Specification and Theoretical Foundation</p>
+      <p class="lede">
+        This document defines the formal conventions, syntax, semantics, and execution model of the Dryad programming
+        language. It is the reference for people implementing the language and for readers who want the exact rules, in the
+        way the ECMAScript specification is for JavaScript.
       </p>
-      <div class="mt-6 flex justify-center">
+      <p class="spec-actions">
         <DownloadPdfButton
           client:visible
           sections={pdfSections}
@@ -90,44 +130,128 @@ const pdfSections: PdfSection[] = conventionsData.map((sec) => ({
           description="The formal specification of the Dryad programming language — syntax, type system, execution model, concurrency, FFI, runtime architecture, and proposed refinements. The authoritative reference for language implementors and advanced users."
           filename="dryad-conventions.pdf"
         />
-      </div>
-    </div>
+      </p>
+    </header>
 
-    <!-- Table of Contents -->
-    <nav class="latex-toc">
-      <div class="latex-toc-title">Table of Contents</div>
-      {conventionsData.map((sec) => (
-        <a href={`#section-${sec.number}`}>
-          <span class="toc-num">§{sec.number}</span>
-          {sec.title}
-        </a>
-      ))}
+    <nav class="spec-toc" aria-label="Table of contents">
+      <h2 class="arule arule--start"><span>contents</span></h2>
+      <ol>
+        {conventionsData.map((sec) => (
+          <li>
+            <a href={`#section-${sec.number}`}>
+              <span class="toc-num">§{sec.number}</span>
+              <span class="toc-title">{sec.title}</span>
+            </a>
+          </li>
+        ))}
+      </ol>
     </nav>
 
-    <!-- Sections -->
     {conventionsData.map((sec) => (
-      <section id={`section-${sec.number}`}>
-        <div class="latex-section">
-          <h2>
-            <span class="latex-section-number">§{sec.number}</span>
-            {sec.title}
-          </h2>
+      <section id={`section-${sec.number}`} class="spec-section">
+        <h2 class="arule arule--start"><span>§{sec.number} {sec.title}</span></h2>
+        <div class="prose spec-body">
+          {sec.blocks.map((block) => (
+            <Fragment set:html={renderOnScreen(block)} />
+          ))}
         </div>
-
-        {sec.blocks.map((block) => (
-          <div set:html={renderBlock(block, sec.number)} />
-        ))}
-
-        <a href="#" class="latex-back-to-top">&uarr; Back to top</a>
-        <hr class="latex-hr" />
+        <p class="meta"><a href="#content">^ back to top</a></p>
       </section>
     ))}
 
-    <!-- Footer -->
-    <div class="latex-footer">
-      Dryad Conventions &middot; Version 1.0 &middot; May 2026<br />
-      This specification is maintained as the authoritative reference for the Dryad programming language.
-      Amendments and revisions follow the language development roadmap.
-    </div>
+    <p class="meta spec-foot">
+      Dryad Conventions · Version 1.0 · May 2026. Amendments and revisions follow the language development roadmap.
+    </p>
   </div>
 </BaseLayout>
+
+<style>
+  .spec-cover .page-title {
+    margin-top: 0.4rem;
+  }
+
+  .spec-subtitle {
+    margin: 0.3rem 0 1.4rem;
+    color: var(--color-dim);
+  }
+
+  .spec-actions {
+    margin-top: 1.4rem;
+  }
+
+  .spec-toc {
+    margin-top: 3.5rem;
+  }
+
+  .spec-toc ol {
+    margin-top: 1rem;
+  }
+
+  .spec-toc a {
+    display: flex;
+    gap: 2ch;
+    padding: 0.15em 0;
+    color: var(--color-fg);
+    text-decoration: none;
+  }
+
+  .spec-toc a:hover {
+    background: none;
+    color: var(--color-accent);
+  }
+
+  .toc-num {
+    flex: none;
+    width: 6ch;
+    color: var(--color-dim);
+  }
+
+  .spec-section {
+    margin-top: 4.5rem;
+    scroll-margin-top: 1.5rem;
+  }
+
+  .spec-section > h2 {
+    margin-bottom: 1.6rem;
+  }
+
+  /* A long section title wraps instead of running off the rule. */
+  .spec-section > h2 > span {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .spec-body {
+    margin-bottom: 1.2rem;
+  }
+
+  .spec-body :global(.statement) {
+    margin: 1.4em 0;
+  }
+
+  .spec-body :global(.statement p) {
+    margin: 0;
+  }
+
+  .spec-body :global(.statement--definition) {
+    --frame: var(--color-dim);
+  }
+
+  .spec-body :global(.statement--axiom) {
+    --frame: var(--color-ember);
+  }
+
+  .spec-body :global(.statement--property) {
+    --frame: var(--color-accent);
+  }
+
+  .spec-body :global(.statement .abox-title) {
+    color: var(--frame);
+  }
+
+  .spec-foot {
+    margin-top: 4rem;
+  }
+</style>

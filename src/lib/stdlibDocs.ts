@@ -1,6 +1,7 @@
 import { marked, type Tokens } from "marked";
 import rawCoverage from "../data/coverage.json";
 import type { CoverageSnapshot } from "../data/coverageTypes";
+import { renderCodeToken, wrapTables } from "./markdown";
 
 // Synced copies of docs/stdlib/*.md (see scripts/sync-stdlib-docs.mjs).
 const pages = import.meta.glob<string>("../synced-docs/stdlib/*.md", {
@@ -87,7 +88,8 @@ function render(markdown: string): { html: string; headings: Heading[] } {
     const external = /^https?:/.test(target);
     return `<a href="${target}"${title ? ` title="${title}"` : ""}${external ? ' rel="noopener"' : ""}>${text}</a>`;
   };
-  const html = marked.parse(markdown, { renderer, async: false }) as string;
+  renderer.code = renderCodeToken;
+  const html = wrapTables(marked.parse(markdown, { renderer, async: false }) as string);
   return { html, headings };
 }
 

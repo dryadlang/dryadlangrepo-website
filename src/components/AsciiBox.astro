@@ -1,0 +1,34 @@
+---
+// A frame drawn with + - | instead of a CSS border.
+//   <AsciiBox title="install">...</AsciiBox>   ->   +--[ install ]-------+
+// The same markup is produced for HTML strings by src/lib/ascii/box.ts;
+// the styling is .abox in src/index.css.
+export interface Props {
+  title?: string;
+  class?: string;
+  accent?: boolean;
+}
+
+const { title, class: className, accent = false } = Astro.props;
+---
+
+<div class:list={["abox", accent && "abox--accent", className]}>
+  <div class="abox-edge">
+    <span class="abox-corner" aria-hidden="true">+{title ? "--" : ""}</span>
+    {title && (
+      <span class="abox-title"><span aria-hidden="true">[ </span>{title}<span aria-hidden="true"> ]</span></span>
+    )}
+    <span class="abox-fill" aria-hidden="true"></span>
+    {Astro.slots.has("action") && (
+      <Fragment>
+        <slot name="action" />
+        <span class="abox-corner" aria-hidden="true">--</span>
+      </Fragment>
+    )}
+    <span class="abox-corner" aria-hidden="true">+</span>
+  </div>
+  <div class="abox-body"><slot /></div>
+  <div class="abox-edge" aria-hidden="true">
+    <span class="abox-corner">+</span><span class="abox-fill"></span><span class="abox-corner">+</span>
+  </div>
+</div>

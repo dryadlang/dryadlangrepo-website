@@ -10,16 +10,20 @@ export interface Props {
   image?: string;
   url?: string;
   type?: string;
+  /** Use all 104 columns. Without it the content keeps to an 80-column reading measure. */
   wide?: boolean;
+  /** The home page: no header tree, since the hero grows its own. */
+  home?: boolean;
 }
 
 const {
   title,
-  description = 'Dryad is a multi-paradigm dynamically typed programming language with a hybrid execution model — AST interpreter, Bytecode VM, and AOT native compilation.',
+  description = 'Dryad is a small dynamic programming language with three ways to run the same source: an interpreter, a bytecode VM and an experimental ahead-of-time compiler.',
   image = '/og-image.svg',
   url = 'https://dryadlang.org',
   type = 'website',
   wide = false,
+  home = false,
 } = Astro.props;
 
 const fullTitle = `${title} | Dryad`;
@@ -56,48 +60,83 @@ const ogUrl = url + Astro.url.pathname;
     <meta name="twitter:description" content={description} />
     <meta name="twitter:image" content={ogImage} />
 
-    <!-- Theme color -->
-    <meta name="theme-color" content="#0f6b4f" />
+    <meta name="theme-color" content="#0b0e0c" />
+    <meta name="color-scheme" content="dark" />
   </head>
-  <body class="min-h-screen flex flex-col bg-white text-gray-900 font-sans">
-    <Header />
-    <main class:list={["w-full mx-auto px-5 md:px-8 py-12 md:py-16", wide ? "max-w-5xl" : "max-w-2xl"]}>
-      <slot />
+  <body class="min-h-screen flex flex-col">
+    <a href="#content" class="skip-link">skip to content</a>
+    <Header tree={!home} />
+    <main id="content" class="flex-1 wrap">
+      {wide ? <slot /> : <div class="measure"><slot /></div>}
     </main>
     <Footer />
-    <ShortcutsModal client:load />
+    <ShortcutsModal client:idle />
   </body>
 </html>
 
 <script>
-// Global keyboard shortcuts: g+h → home, g+d → docs, g+b → blog
-let lastKey: string | null = null;
-let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  // Global keyboard shortcuts: g then h (home), g then d (docs), g then b (blog).
+  let lastKey: string | null = null;
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
 
-document.addEventListener("keydown", (e: KeyboardEvent) => {
-  const tag = (e.target as HTMLElement).tagName;
-  if (tag === "INPUT" || tag === "TEXTAREA" || (e.target as HTMLElement).isContentEditable) {
-    lastKey = null;
-    return;
-  }
-
-  const key = e.key.toLowerCase();
-
-  if (lastKey === "g") {
-    if (key === "h") {
-      window.location.href = "/";
-    } else if (key === "d") {
-      window.location.href = "/docs";
-    } else if (key === "b") {
-      window.location.href = "/blog";
+  document.addEventListener('keydown', (event: KeyboardEvent) => {
+    const target = event.target as HTMLElement;
+    if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) {
+      lastKey = null;
+      return;
     }
-    lastKey = null;
-  } else if (key === "g") {
-    lastKey = "g";
-    if (timeoutId) clearTimeout(timeoutId);
-    timeoutId = setTimeout(() => { lastKey = null; }, 1000);
-  } else {
-    lastKey = null;
-  }
-});
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+
+    const key = event.key.toLowerCase();
+
+    if (lastKey === 'g') {
+      if (key === 'h') window.location.href = '/';
+      else if (key === 'd') window.location.href = '/docs';
+      else if (key === 'b') window.location.href = '/blog';
+      lastKey = null;
+    } else if (key === 'g') {
+      lastKey = 'g';
+      if (timeoutId) clearTimeout(timeoutId);
+      timeoutId = setTimeout(() => {
+        lastKey = null;
+      }, 1000);
+    } else {
+      lastKey = null;
+    }
+  });
+
+  // One handler for every [ copy ] control: it copies the code in its own frame.
+  document.addEventListener('click', (event: MouseEvent) => {
+    const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-copy]');
+    if (!button) return;
+    const code = button.closest('.abox')?.querySelector('pre');
+    if (!code) return;
+    const done = (label: string) => {
+      button.textContent = label;
+      setTimeout(() => {
+        button.textContent = 'copy';
+      }, 1600);
+    };
+    navigator.clipboard.writeText(code.textContent ?? '').then(
+      () => done('copied'),
+      () => done('copy failed'),
+    );
+  });
 </script>
+
+<style>
+  .skip-link {
+    position: absolute;
+    left: 2ch;
+    top: -4em;
+    z-index: 100;
+    padding: 0.3em 1ch;
+    background: var(--color-accent);
+    color: var(--color-bg);
+    text-decoration: none;
+  }
+
+  .skip-link:focus {
+    top: 0.5em;
+  }
+</style>

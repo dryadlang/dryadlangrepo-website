@@ -1,7 +1,7 @@
 ---
-import BaseLayout from "../../layouts/BaseLayout.astro";
-import MarkdownBody from "../../components/MarkdownBody.astro";
-import { stdlib, type StdlibPage } from "../../lib/stdlibDocs";
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import MarkdownBody from '../../components/MarkdownBody.astro';
+import { stdlib, type StdlibPage } from '../../lib/stdlibDocs';
 
 export function getStaticPaths() {
   return stdlib.guides.map((page) => ({ params: { slug: page.slug }, props: { page } }));
@@ -19,47 +19,107 @@ const edit = `https://github.com/dryadlang/docs/edit/main/stdlib/${page.slug}.md
 ---
 
 <BaseLayout title={`${page.title} — Standard Library`} description={page.summary} wide>
-  <div class="lg:flex lg:items-start lg:gap-14">
-    <aside class="hidden lg:block w-52 shrink-0 sticky top-24 text-[13px]">
-      <p class="eyebrow mb-2">Standard library</p>
-      <nav class="flex flex-col mb-6">
-        {stdlib.guides.map((g) => (
-          <a href={`/stdlib/${g.slug}`} class:list={["no-underline py-1", g.slug === page.slug ? "is-current" : "text-gray-600 hover:text-[#0f6b4f]"]}>
-            {g.title.replace(/^@std\//, "")}
-          </a>
-        ))}
-      </nav>
-      {page.headings.length > 0 && (
-        <>
-          <p class="eyebrow mb-2">On this page</p>
-          <nav class="flex flex-col max-h-[50vh] overflow-y-auto">
-            {page.headings.map((h) => (
-              <a href={`#${h.id}`} class:list={["no-underline py-0.5 text-gray-500 hover:text-[#0f6b4f]", h.depth === 3 && "pl-3 text-[12px]"]}>{h.text}</a>
-            ))}
-          </nav>
-        </>
-      )}
+  <div class="with-rail">
+    <aside class="std-rail">
+      <div class="std-rail-inner">
+        <p class="eyebrow">standard library</p>
+        <nav class="twigs" aria-label="Standard library guides">
+          {stdlib.guides.map((g) => (
+            <a
+              href={`/stdlib/${g.slug}`}
+              class:list={['twig-link', g.slug === page.slug && 'is-current']}
+              aria-current={g.slug === page.slug ? 'page' : undefined}
+            >
+              <span class="twig" aria-hidden="true"></span>
+              <span>{g.title.replace(/^@std\//, '')}</span>
+            </a>
+          ))}
+        </nav>
+        {page.headings.length > 0 && (
+          <Fragment>
+            <p class="eyebrow on-page">on this page</p>
+            <nav class="toc" aria-label="On this page">
+              {page.headings.map((h) => (
+                <a href={`#${h.id}`} class:list={[h.depth === 3 && 'toc-sub']}>{h.text}</a>
+              ))}
+            </nav>
+          </Fragment>
+        )}
+      </div>
     </aside>
 
-    <article class="min-w-0 flex-1 max-w-[76ch]">
-      <p class="text-xs text-gray-400 mb-5">
-        <a href="/stdlib" class="text-gray-500 no-underline hover:text-[#0f6b4f] font-semibold">Standard library</a>
-        <span class="mx-1.5">/</span>
-        <span class="text-gray-500">{page.group}</span>
+    <article class="rail-main">
+      <p class="crumbs meta">
+        <a href="/stdlib">standard library</a>
+        <span aria-hidden="true">/</span>
+        <span>{page.group}</span>
       </p>
-      <h1 class="text-2xl md:text-3xl font-extrabold text-gray-900 mb-3 tracking-tight"><code>{page.title}</code></h1>
+      <h1 class="page-title">{page.title}</h1>
       {page.coverage && (
-        <p class="text-[12px] text-gray-500 mb-8">
+        <p class="meta facts">
           {page.coverage.apis} public APIs · {page.coverage.documented} documented · {page.coverage.tested} tested ·
           <a href="/coverage">coverage map</a> · <a href={edit}>edit this page</a>
         </p>
       )}
       <MarkdownBody html={page.html} />
 
-      <nav class="flex justify-between gap-4 text-sm mt-14 pt-6 border-t border-gray-100">
-        <span>{prev && <a href={`/stdlib/${prev.slug}`} class="text-gray-600 no-underline hover:text-[#0f6b4f] font-medium"><span class="text-gray-400">←</span> {prev.title}</a>}</span>
-        <span class="text-right">{next && <a href={`/stdlib/${next.slug}`} class="text-gray-600 no-underline hover:text-[#0f6b4f] font-medium">{next.title} <span class="text-gray-400">→</span></a>}</span>
+      <div class="arule" aria-hidden="true"></div>
+      <nav class="pager" aria-label="Previous and next guide">
+        <span>{prev && <a href={`/stdlib/${prev.slug}`} rel="prev">&lt;- {prev.title}</a>}</span>
+        <span>{next && <a href={`/stdlib/${next.slug}`} rel="next">{next.title} -&gt;</a>}</span>
       </nav>
     </article>
   </div>
 </BaseLayout>
+
+<style>
+  .std-rail {
+    display: none;
+    flex: none;
+    width: 28ch;
+    font-size: 0.9333rem;
+  }
+
+  .std-rail-inner {
+    position: sticky;
+    top: 1.5rem;
+    max-height: calc(100vh - 3rem);
+    overflow-y: auto;
+    padding-right: 1ch;
+    scrollbar-width: thin;
+  }
+
+  .on-page {
+    margin-top: 1.4em;
+  }
+
+  .toc {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .toc a {
+    padding: 0.1em 0;
+    color: var(--color-dim);
+    text-decoration: none;
+  }
+
+  .toc a:hover {
+    background: none;
+    color: var(--color-bright);
+  }
+
+  .toc-sub {
+    padding-left: 2ch !important;
+  }
+
+  .facts {
+    margin: 0.8rem 0 2.2rem;
+  }
+
+  @media (min-width: 1024px) {
+    .std-rail {
+      display: block;
+    }
+  }
+</style>
