@@ -1,17 +1,20 @@
 // The home page's header scene: one tree, grown from the seed, standing in a
 // clearing of a forest, under weather that the seed also picks.
 //
-// Two layers of text make a frame. The landscape (haze, light, soil) is a
-// brightness per cell, dithered into characters like a small shader whose
-// pixels are letters. Over it go the trees, the undergrowth and whatever is
-// moving. Both are pure functions of the scene and the clock.
+// A frame is a stack of text layers on one character grid. Some are set in
+// ordinary characters: leaves, grass, fairies, frogs. The rest are set in
+// Braille patterns, where every character is a 2x4 block of dots, so light,
+// soil, rain and wood are drawn at eight times the resolution of the letters
+// around them. Every layer is a pure function of the scene and the clock.
 
-import { growBonsai, revealTick, type Bonsai } from "./bonsai";
-import { bayer, clamp01, ditherChar } from "./dither";
-import { FAR_STROKES, farTrunks, growForest, type SceneryCell } from "./forest";
+import { bayer, clamp01 } from "./dither";
+import { DOTS_X, DOTS_Y, DotCanvas } from "./dots";
+import { farTrunks, growForest, type SceneryCell } from "./forest";
 import { fbm, valueNoise } from "./noise";
-import { hash2 } from "./prng";
+import { hash2, mulberry32, randInt, randRange } from "./prng";
 import { gridToHtml, type DrawCell } from "./render";
+import type { WoodDot } from "./timber";
+import { growTree, leafReveal, type Tree } from "./tree";
 import {
   fogDensity,
   gustStrength,
@@ -22,6 +25,7 @@ import {
   type Canopy,
   type Light,
   type Mood,
+  type SpriteCell,
   type WeatherContext,
 } from "./weather";
 
@@ -34,40 +38,70 @@ export interface SceneOptions {
 }
 
 export interface Pointer {
-  /** Position in cells. */
+  /** Position in character cells. */
   x: number;
   y: number;
 }
 
 export interface Ripple {
+  /** Position in character cells. */
   x: number;
   y: number;
   /** Seconds since it started. */
   age: number;
 }
 
+export interface Star {
+  /** Position in dots. */
+  x: number;
+  y: number;
+  rate: number;
+  phase: number;
+}
+
+export interface Moon {
+  /** The lit dots. */
+  ink: DotCanvas;
+  /** The whole disc, seas included: nothing behind it shows through. */
+  disc: DotCanvas;
+}
+
+/** The wood of a scene on a clear day with the tree fully grown, drawn once. */
+interface Still {
+  treeInk: DotCanvas;
+  forestInk: DotCanvas;
+  solid: DotCanvas;
+}
+
 export interface Scene extends WeatherContext {
   /** The tree in the middle. */
-  tree: Bonsai;
-  /** Where the tree's own grid sits inside the scene. */
-  treeX: number;
-  treeY: number;
-  /** The forest around it, already cut back from where the tree will stand. */
+  tree: Tree;
+  /** The leafy part of the forest, already cut back from where the tree stands. */
   scenery: SceneryCell[];
-  /** One stroke code per cell above the soil, for the trunks furthest off. */
-  farTrunks: Uint8Array;
-  /** The moon, as cells. Only the night has one. */
-  moon: DrawCell[];
+  /** The forest's trunks, in dots. */
+  forestWood: WoodDot[];
+  /** Hairline trunks furthest off, and blades of grass along the soil line. */
+  farTrunks: DotCanvas;
+  blades: DotCanvas;
+  /** Row of dots the soil starts at, for every column of dots. It is not level. */
+  surface: Int16Array;
+  /** Brightness of every dot of soil, from row `soilTop` of dots down. */
+  soil: Float32Array;
+  soilTop: number;
+  /** Only the night has a moon and stars. */
+  moon: Moon | null;
+  stars: Star[];
+  /** 1 for every character cell that holds a trunk. Loose leaves stay off these. */
+  woodCells: Uint8Array;
+  still: Still;
 }
 
 export interface FieldInput {
   time: number;
-  pointer?: Pointer | null;
-  ripples?: readonly Ripple[];
   /** Extra brightness per cell, from `glowOf`: fairies and fireflies light the air. */
   glow?: Float32Array | null;
-  /** Cells something is drawn on; the landscape leaves them empty. */
-  covered?: Uint8Array | null;
+  /** Fog thickness per cell, if it has already been worked out for this frame. */
+  fog?: Float32Array | null;
 }
 
 export interface FrameInput {
@@ -79,67 +113,85 @@ export interface FrameInput {
 }
 
 export interface Composition {
-  /** One slot per cell: what is drawn there, if anything. */
+  /** One slot per character cell: the glyph drawn there, if any. */
   grid: (DrawCell | undefined)[];
-  /** 1 where the landscape must stay empty. */
+  /** 1 for every cell that holds a glyph. No dot layer draws in those. */
   cover: Uint8Array;
+  /** The forest's trunks and the middle tree's wood, as inked dots. */
+  forest: DotCanvas;
+  wood: DotCanvas;
+  /** Dots behind the trees (moon, stars, rain, wind) and in front of them (fireflies, dust). */
+  sky: DotCanvas;
+  sparks: DotCanvas;
+  /** Dots the landscape stays out of: all the wood, and a dot's margin round it. */
+  solid: DotCanvas;
   lights: Light[];
+  fog: Float32Array | null;
 }
 
 export interface Frame {
-  /** The landscape, as plain text rows. */
+  /** Dot layers, back to front, as rows of Braille text. */
   field: string;
-  /** Trees and creatures, as HTML rows for a <pre>. */
-  actors: string;
+  /** The pointer's light and the ripples of clicks. Empty when there are none. */
+  light: string;
+  sky: string;
+  forest: string;
+  wood: string;
+  /** Leaves and creatures, as HTML rows for a <pre>. */
+  glyphs: string;
+  sparks: string;
 }
 
 const GROUND_ROWS = 2;
 /** Seconds a ripple lasts. */
 export const RIPPLE_LIFE = 1.6;
-
-const WOOD = new Set(["trunk", "branch", "wood"]);
+/** Dots a ripple's ring travels per second. */
+const RIPPLE_SPEED = 36;
+/** A dot is a little wider than it is tall. Distances are measured in dot heights. */
+const DOT_ASPECT = 1.2;
 
 /** How much of a tree the fog can swallow: the far ones nearly whole. */
-const FOG_VEIL = { scenery: 1.15, leaf: 0.7, wood: 0.4 };
+const FOG_VEIL = { scenery: 1.15, forest: 0.95, leaf: 0.7, wood: 0.4 };
+/** Above this brightness, light or fog hides a far trunk. */
+const FAR_TRUNK_FADES = 0.3;
+/** How far above or below the soil line the ground can sit, in dots. */
+const SURFACE_BUMP = 2;
 
 export function createScene(options: SceneOptions): Scene {
   const { cols, rows, seed } = options;
   const mood = options.mood ?? moodFromSeed(seed);
   const ground = rows - GROUND_ROWS;
+  const width = cols * DOTS_X;
+  const height = rows * DOTS_Y;
 
-  const treeHeight = Math.max(6, ground - 1);
-  const treeWidth = Math.max(16, Math.min(cols - 2, Math.round(treeHeight * 3)));
-  const tree = growBonsai({ width: treeWidth, height: treeHeight, seed, pot: false, roots: true });
-  const treeX = Math.round((cols - treeWidth) / 2);
-  const treeY = ground - treeHeight;
+  const tree = growTree({ cols, rows, ground, seed });
 
-  // Measure the grown tree: where its foot is and where its leaves are.
-  let footSum = 0;
-  let footCount = 0;
+  // Measure the grown tree: where its leaves are, and which cells it needs to itself.
   let left = Infinity;
   let right = -Infinity;
   let top = Infinity;
   let bottom = -Infinity;
   const taken = new Uint8Array(cols * rows);
-  for (const cell of tree.cells) {
-    const x = cell.x + treeX;
-    const y = cell.y + treeY;
-    if (cell.kind === "trunk" && cell.y === treeHeight - 1) {
-      footSum += x;
-      footCount += 1;
-    }
-    if (cell.kind === "leaf") {
-      left = Math.min(left, x);
-      right = Math.max(right, x);
-      top = Math.min(top, y);
-      bottom = Math.max(bottom, y);
-    }
+  const keep = (x: number, y: number): void => {
     // The forest keeps one column back from the tree on either side.
     for (let dx = -1; dx <= 1; dx++) {
-      if (x + dx >= 0 && x + dx < cols && y >= 0 && y < rows) taken[y * cols + x + dx] = 1;
+      if (x + dx >= 0 && x + dx < cols) taken[y * cols + x + dx] = 1;
     }
+  };
+  for (const leaf of tree.leaves) {
+    left = Math.min(left, leaf.x);
+    right = Math.max(right, leaf.x);
+    top = Math.min(top, leaf.y);
+    bottom = Math.max(bottom, leaf.y);
+    keep(leaf.x, leaf.y);
   }
-  const trunkX = footCount > 0 ? Math.round(footSum / footCount) : Math.round(cols / 2);
+  const treeBody = new DotCanvas(cols, rows);
+  const treeInk = new DotCanvas(cols, rows);
+  for (const dot of tree.wood) {
+    treeBody.set(dot.x, dot.y);
+    if (dot.ink) treeInk.set(dot.x, dot.y);
+    keep(dot.x >> 1, dot.y >> 2);
+  }
   const canopy: Canopy = {
     x: (left + right) / 2,
     y: (top + bottom) / 2,
@@ -147,10 +199,46 @@ export function createScene(options: SceneOptions): Scene {
     ry: Math.max(2, (bottom - top) / 2),
   };
 
-  const clearing = { left: treeX + Math.round(treeWidth * 0.22), right: treeX + Math.round(treeWidth * 0.78) };
-  const scenery = growForest({ cols, rows, ground, seed, clearing }).filter((cell) => !taken[cell.y * cols + cell.x]);
+  const reach = Math.max(6, Math.round(Math.min(cols * 0.3, (right - left) * 0.32)));
+  const clearing = { left: tree.trunkX - reach, right: tree.trunkX + reach };
+  const forest = growForest({ cols, rows, ground, seed, clearing });
+  const scenery = forest.cells.filter((cell) => !taken[cell.y * cols + cell.x]);
 
-  const moon = mood === "night" ? placeMoon(cols, rows, seed, taken, scenery) : [];
+  const forestBody = new DotCanvas(cols, rows);
+  const forestInk = new DotCanvas(cols, rows);
+  const woodCells = Uint8Array.from(tree.trunkCells);
+  for (const dot of forest.wood) {
+    forestBody.set(dot.x, dot.y);
+    if (dot.ink) forestInk.set(dot.x, dot.y);
+    woodCells[(dot.y >> 2) * cols + (dot.x >> 1)] = 1;
+  }
+  // The middle tree stands in front: the forest stops a dot short of it.
+  forestInk.cut(treeBody.halo());
+  const solid = treeBody.copy();
+  solid.add(forestBody);
+
+  // The ground: an uneven line, textured soil under it, blades of grass on it.
+  const surface = new Int16Array(width);
+  const soilLine = ground * DOTS_Y;
+  const soilTop = soilLine - SURFACE_BUMP;
+  const soil = new Float32Array(width * (height - soilTop));
+  const blades = new DotCanvas(cols, rows);
+  for (let px = 0; px < width; px++) {
+    surface[px] = soilLine + Math.round((valueNoise(px * 0.07, 0.5, seed + 5) - 0.5) * 2 * SURFACE_BUMP);
+    for (let py = surface[px]; py < height; py++) {
+      const depth = (py - surface[px]) / (GROUND_ROWS * DOTS_Y);
+      // The top row of dots is solid: the line the forest stands on.
+      soil[(py - soilTop) * width + px] =
+        py === surface[px] ? 1 : 0.26 + depth * 0.42 + fbm(px * 0.09, py * 0.3, seed + 5, 2) * 0.3;
+    }
+    const blade = hash2(px, 3, seed + 49);
+    if (blade < 0.2) {
+      const tall = 1 + Math.floor((blade / 0.2) * 3);
+      for (let k = 1; k <= tall; k++) blades.set(px + (k === 3 ? 1 : 0), surface[px] - k);
+    }
+  }
+
+  const sky = mood === "night" ? nightSky(cols, rows, ground, seed, taken, scenery, woodCells) : null;
 
   return {
     cols,
@@ -159,34 +247,48 @@ export function createScene(options: SceneOptions): Scene {
     mood,
     ground,
     canopy,
-    trunkX,
+    trunkX: tree.trunkX,
     tree,
-    treeX,
-    treeY,
     scenery,
-    farTrunks: farTrunks(cols, ground, seed),
-    moon,
+    forestWood: forest.wood,
+    farTrunks: farTrunks(cols, rows, ground, seed),
+    blades,
+    surface,
+    soil,
+    soilTop,
+    moon: sky ? sky.moon : null,
+    stars: sky ? sky.stars : [],
+    woodCells,
+    still: { treeInk, forestInk, solid: solid.halo() },
   };
 }
 
 /**
- * A dithered disc, put where the least of it is hidden: it tries every spot
- * along the top of the frame and keeps the one with the fewest leaves and
- * trunks in front.
+ * A moon and stars. The moon is a dithered disc, put where the least of it is
+ * hidden: it tries every spot along the top of the frame and keeps the one
+ * with the fewest leaves and trunks in front.
  */
-function placeMoon(cols: number, rows: number, seed: number, taken: Uint8Array, scenery: readonly SceneryCell[]): DrawCell[] {
+function nightSky(
+  cols: number,
+  rows: number,
+  ground: number,
+  seed: number,
+  taken: Uint8Array,
+  scenery: readonly SceneryCell[],
+  woodCells: Uint8Array,
+): { moon: Moon; stars: Star[] } {
   const radius = Math.max(2, Math.min(3, rows * 0.14));
-  // Rows are about twice as tall as columns are wide, so the disc spans twice as many columns.
-  const halfWidth = Math.ceil(radius * 2);
+  const halfWidth = Math.ceil((radius * DOTS_Y) / DOT_ASPECT / DOTS_X);
   const busy = Uint8Array.from(taken);
   for (const cell of scenery) busy[cell.y * cols + cell.x] = 1;
+  for (let i = 0; i < busy.length; i++) if (woodCells[i]) busy[i] = 1;
 
-  const cy = Math.round(radius + 1);
+  const row = Math.round(radius + 1);
   let best = Math.min(cols - 1, halfWidth);
   let fewest = Infinity;
   for (let cx = halfWidth + 1; cx < cols - halfWidth - 1; cx++) {
     let hidden = 0;
-    for (let y = Math.max(0, Math.floor(cy - radius)); y <= Math.min(rows - 1, Math.ceil(cy + radius)); y++) {
+    for (let y = Math.max(0, Math.floor(row - radius)); y <= Math.min(rows - 1, Math.ceil(row + radius)); y++) {
       for (let x = cx - halfWidth; x <= cx + halfWidth; x++) hidden += busy[y * cols + x];
     }
     if (hidden < fewest) {
@@ -195,123 +297,214 @@ function placeMoon(cols: number, rows: number, seed: number, taken: Uint8Array, 
     }
   }
 
-  const cells: DrawCell[] = [];
-  for (let y = Math.floor(cy - radius); y <= Math.ceil(cy + radius); y++) {
-    for (let x = best - halfWidth; x <= best + halfWidth; x++) {
-      if (x < 0 || x >= cols || y < 0 || y >= rows) continue;
-      const distance = Math.hypot((x - best) * 0.5, y - cy) / radius;
+  const ink = new DotCanvas(cols, rows);
+  const disc = new DotCanvas(cols, rows);
+  const cx = best * DOTS_X + 1;
+  const cy = row * DOTS_Y + 2;
+  const r = radius * DOTS_Y;
+  for (let py = Math.floor(cy - r); py <= Math.ceil(cy + r); py++) {
+    for (let px = Math.floor(cx - r); px <= Math.ceil(cx + r); px++) {
+      const distance = Math.hypot((px - cx) * DOT_ASPECT, py - cy) / r;
       if (distance >= 1) continue;
-      // A soft rim, and darker seas inside.
-      if (distance > 0.78 && (1 - distance) / 0.22 <= bayer(x, y)) continue;
-      const sea = fbm(x * 0.28, y * 0.55, seed + 7, 2) > 0.58 ? 0.4 : 0;
-      cells.push({ x, y, ch: ditherChar(0.95 - sea, x, y, ".:*%#@"), kind: "moon" });
+      disc.set(px, py);
+      // Bright, with darker seas, and a rim that is always lit so the disc reads as round.
+      const sea = fbm(px * 0.11, py * 0.13, seed + 7, 2) > 0.55;
+      if (distance > 0.88 || (sea ? 0.42 : 0.94) > bayer(px, py)) ink.set(px, py);
     }
   }
-  return cells;
+
+  const rng = mulberry32(seed ^ 0x1b873593);
+  const stars: Star[] = [];
+  const count = Math.round((cols * ground) / 26);
+  for (let i = 0; i < count; i++) {
+    stars.push({
+      x: randInt(rng, 0, cols * DOTS_X - 1),
+      // Thick overhead, thinning out toward the trees.
+      y: Math.floor(rng() ** 1.7 * ground * DOTS_Y * 0.7),
+      rate: randRange(rng, 0.6, 3.2),
+      phase: randRange(rng, 0, Math.PI * 2),
+    });
+  }
+  return { moon: { ink, disc }, stars };
 }
 
 // ── The landscape ───────────────────────────────────────────────────────
 
-interface Air {
-  scene: Scene;
-  x: number;
-  y: number;
-  time: number;
-  /** 0 at the soil, 1 at the top of the frame. */
-  height: number;
-  /** Haze gathers at mid height, between the undergrowth and the canopy. */
-  band: number;
-}
-
-/** Nearly clear air, and slanted shafts of sun coming through the canopy. */
-function dayAir(air: Air): number {
-  const { scene, x, y, time } = air;
-  const across = x - y * 1.4;
-  const shaft = Math.max(0, Math.sin(across * 0.13 + scene.seed * 0.7 + time * 0.04));
-  const broken = 0.4 + 0.6 * valueNoise(across * 0.05, 2.5, scene.seed + 19);
-  return 0.015 + 0.03 * air.band + shaft ** 4 * broken * 0.34;
-}
-
-/** Dark, with a few stars in the gaps overhead. */
-function nightAir(air: Air): number {
-  const { scene, x, y, time } = air;
-  const star = hash2(x, y, scene.seed + 11);
-  if (star < 0.03 && air.height > 0.6) {
-    const twinkle = 0.5 + 0.5 * Math.sin(time * (1 + star * 60) + star * 900);
-    return 0.14 + twinkle * 0.45;
-  }
-  return 0.02 * air.band;
-}
-
-/** Grey, with a texture that runs downward. */
-function rainAir(air: Air): number {
-  const { scene, x, y, time } = air;
-  const streak = valueNoise(x * 1.3, y * 0.3 - time * 6, scene.seed + 17) > 0.74 ? 0.09 : 0;
-  return 0.01 + streak;
-}
-
-/** Banks of fog. */
-function fogAir(air: Air): number {
-  const { scene, x, y, time } = air;
-  return 0.05 + fogDensity(scene.seed, x, y, time, scene.rows) * 0.55;
-}
-
-/** Daylight, with streaks of air moving through it. */
-function windAir(air: Air): number {
-  const { scene, x, y, time } = air;
-  const flow = fbm(x * 0.03 - time * 0.55, y * 0.8 + Math.sin(x * 0.05 - time) * 0.4, scene.seed + 9, 2);
-  return 0.01 + 0.02 * air.band + clamp01((flow - 0.55) / 0.2) * 0.24;
-}
-
-const AIR: Record<Mood, (air: Air) => number> = {
-  day: dayAir,
-  night: nightAir,
-  rain: rainAir,
-  fog: fogAir,
-  wind: windAir,
-};
-
 /** How light the soil is in each mood. */
-const SOIL: Record<Mood, number> = { day: 1, night: 0.6, rain: 0.85, fog: 0.9, wind: 1 };
+const SOIL: Record<Mood, number> = { day: 1, night: 0.62, rain: 0.88, fog: 0.9, wind: 1 };
 
-/** Brightness of one cell of the landscape, 0 (nothing) to 1 (solid). */
-export function fieldIntensity(scene: Scene, x: number, y: number, input: FieldInput): number {
-  const { seed, ground, mood } = scene;
-  let value: number;
-
-  if (y >= ground) {
-    const depth = (y - ground) / GROUND_ROWS;
-    value = (0.34 + depth * 0.3 + fbm(x * 0.18, y * 0.6, seed + 5, 2) * 0.28) * SOIL[mood];
-  } else {
-    const height = (ground - y) / ground;
-    const offset = (height - 0.45) / 0.35;
-    value = AIR[mood]({ scene, x, y, time: input.time, height, band: Math.exp(-offset * offset) });
+/** Fog thickness for every cell above the soil. */
+export function fogLevels(scene: Scene, time: number): Float32Array {
+  const { cols, rows, seed } = scene;
+  const fog = new Float32Array(cols * rows);
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < cols; x++) fog[y * cols + x] = fogDensity(seed, x, y, time, rows);
   }
+  return fog;
+}
+
+/**
+ * Brightness of the air in one character cell, before anything finer is
+ * added. The slow, smooth things live here (haze, fog), which is why one
+ * value per cell is enough.
+ */
+function airLevel(scene: Scene, x: number, y: number, time: number, fog: Float32Array | null): number {
+  const { ground, mood } = scene;
+  const height = (ground - y) / ground;
+  // Haze gathers at mid height, between the undergrowth and the canopy.
+  const offset = (height - 0.45) / 0.35;
+  const band = Math.exp(-offset * offset);
+  if (mood === "fog") {
+    const density = fog ? fog[y * scene.cols + x] : fogDensity(scene.seed, x, y, time, scene.rows);
+    return 0.05 + density * 0.55;
+  }
+  // Rain raises a mist off the ground.
+  if (mood === "rain") return 0.012 + 0.1 * Math.exp(-(ground - 1 - y) / 1.4);
+  if (mood === "night") return 0.02 * band;
+  return 0.012 + 0.018 * band;
+}
+
+/**
+ * Shafts of sun slanting down through the canopy. They depend only on how far
+ * along the slant a dot is, so one frame's worth fits in a short table.
+ */
+function sunbeams(scene: Scene, time: number): (px: number, py: number) => number {
+  const width = scene.cols * DOTS_X;
+  const soil = scene.ground * DOTS_Y;
+  const slant = 0.7;
+  const table = new Float32Array(Math.ceil(width + soil * slant) + 2);
+  for (let i = 0; i < table.length; i++) {
+    // Measured in cells, so the beams are as wide on a phone as on a desk.
+    const across = (i - soil * slant) / DOTS_X;
+    const shaft = Math.max(0, Math.sin(across * 0.15 + scene.seed * 0.7 + time * 0.04));
+    const broken = 0.35 + 0.65 * valueNoise(across * 0.06, 2.5, scene.seed + 19);
+    table[i] = shaft ** 5 * broken * 0.4;
+  }
+  return (px, py) => {
+    const index = Math.max(0, Math.round(px - py * slant + soil * slant));
+    // Brightest where they come in, fading on the way down.
+    return table[index] * (0.4 + (0.6 * Math.max(0, soil - py)) / soil);
+  };
+}
+
+/**
+ * Brightness of the landscape at any dot of one frame, 0 (nothing) to 1
+ * (solid). What is slow to work out is worked out once per cell and kept.
+ */
+export class FieldSampler {
+  private readonly levels: Float32Array;
+  private readonly beams: ((px: number, py: number) => number) | null;
+  private readonly width: number;
+
+  constructor(
+    private readonly scene: Scene,
+    private readonly input: FieldInput,
+  ) {
+    this.width = scene.cols * DOTS_X;
+    this.levels = new Float32Array(scene.cols * scene.rows).fill(-1);
+    this.beams = scene.mood === "day" ? sunbeams(scene, input.time) : null;
+  }
+
+  /** The air of one character cell: haze or fog, plus the glow of anything alight nearby. */
+  level(x: number, y: number): number {
+    const index = y * this.scene.cols + x;
+    let level = this.levels[index];
+    if (level < 0) {
+      level = airLevel(this.scene, x, y, this.input.time, this.input.fog ?? null);
+      if (this.input.glow) level += this.input.glow[index];
+      this.levels[index] = level;
+    }
+    return level;
+  }
+
+  at(px: number, py: number): number {
+    const { scene } = this;
+    let value: number;
+    if (py >= scene.surface[px]) {
+      value = scene.soil[(py - scene.soilTop) * this.width + px];
+      // The ground line is drawn whole in any light; only the soil under it dims.
+      if (py > scene.surface[px]) value *= SOIL[scene.mood];
+    } else {
+      value = this.level(px >> 1, py >> 2);
+      if (this.beams) value += this.beams(px, py);
+    }
+    return clamp01(value);
+  }
+}
+
+/** How far the pointer's light reaches, in dot heights. */
+const POINTER_REACH = 30;
+/** How far either side of a ripple's ring its light reaches. */
+const RING_REACH = 8;
+
+/**
+ * Brightness the visitor adds, for every dot: a pool of light under the
+ * pointer and a ring spreading from each click. Null when there is neither.
+ */
+export function lightLevels(
+  scene: Scene,
+  input: { pointer?: Pointer | null; ripples?: readonly Ripple[] },
+): Float32Array | null {
+  const width = scene.cols * DOTS_X;
+  const height = scene.rows * DOTS_Y;
+  const rings = (input.ripples ?? []).filter((ripple) => ripple.age >= 0 && ripple.age <= RIPPLE_LIFE);
+  if (!input.pointer && rings.length === 0) return null;
+
+  const light = new Float32Array(width * height);
+  // Every source only reaches so far, so only the dots inside that reach are visited.
+  const shine = (cx: number, cy: number, reach: number, at: (distance: number) => number): void => {
+    const top = Math.max(0, Math.floor(cy - reach));
+    const bottom = Math.min(height - 1, Math.ceil(cy + reach));
+    const left = Math.max(0, Math.floor(cx - reach / DOT_ASPECT));
+    const right = Math.min(width - 1, Math.ceil(cx + reach / DOT_ASPECT));
+    for (let py = top; py <= bottom; py++) {
+      for (let px = left; px <= right; px++) {
+        const distance = Math.hypot((px - cx) * DOT_ASPECT, py - cy);
+        if (distance <= reach) light[py * width + px] += at(distance);
+      }
+    }
+  };
 
   if (input.pointer) {
-    const dx = (x - input.pointer.x) * 0.5;
-    const dy = y - input.pointer.y;
-    value += 0.75 * Math.exp(-(dx * dx + dy * dy) / 9);
+    shine(input.pointer.x * DOTS_X, input.pointer.y * DOTS_Y, POINTER_REACH, (distance) =>
+      0.85 * Math.exp(-(distance * distance) / 150),
+    );
   }
+  for (const ripple of rings) {
+    const reach = ripple.age * RIPPLE_SPEED;
+    const power = 0.95 * (1 - ripple.age / RIPPLE_LIFE);
+    shine(ripple.x * DOTS_X, ripple.y * DOTS_Y, reach + RING_REACH, (distance) => {
+      const off = distance - reach;
+      return off < -RING_REACH ? 0 : power * Math.exp(-(off * off) / 9);
+    });
+  }
+  return light;
+}
 
-  if (input.ripples) {
-    for (const ripple of input.ripples) {
-      if (ripple.age < 0 || ripple.age > RIPPLE_LIFE) continue;
-      const distance = Math.hypot((x - ripple.x) * 0.5, y - ripple.y);
-      const ring = distance - ripple.age * 9;
-      value += 0.6 * Math.exp(-ring * ring) * (1 - ripple.age / RIPPLE_LIFE);
+/** The visitor's light as dots, dithered like everything else. */
+export function drawLight(
+  scene: Scene,
+  input: { pointer?: Pointer | null; ripples?: readonly Ripple[] },
+  covered?: Uint8Array | null,
+): DotCanvas {
+  const canvas = new DotCanvas(scene.cols, scene.rows);
+  const light = lightLevels(scene, input);
+  if (!light) return canvas;
+  for (let py = 0; py < canvas.height; py++) {
+    const row = (py >> 2) * scene.cols;
+    for (let px = 0; px < canvas.width; px++) {
+      const value = light[py * canvas.width + px];
+      if (value <= 0 || (covered && covered[row + (px >> 1)])) continue;
+      if (value > bayer(px, py)) canvas.set(px, py);
     }
   }
-
-  if (input.glow) value += input.glow[y * scene.cols + x];
-
-  return clamp01(value);
+  return canvas;
 }
 
 /**
  * The light of every fairy and firefly, added up per cell. Each one only
  * reaches a few cells, so it is splatted once here instead of being asked
- * about at every cell of the landscape.
+ * about at every dot of the landscape.
  */
 export function glowOf(scene: Scene, lights: readonly Light[]): Float32Array {
   const { cols, rows } = scene;
@@ -333,72 +526,67 @@ export function glowOf(scene: Scene, lights: readonly Light[]): Float32Array {
   return glow;
 }
 
-/** Above this brightness, light or fog hides a far trunk. */
-const FAR_TRUNK_FADES = 0.3;
-
 /**
- * The character for one cell of the landscape. Mostly that is its brightness,
- * dithered. A far trunk draws a broken line instead, unless something bright
- * (a sunbeam, fog, the pointer's light) is in front of it.
+ * One frame of the landscape: air, light and soil, dithered dot by dot, with
+ * the far trunks and the grass drawn into it. `covered` cells are left empty.
  */
-export function fieldGlyph(scene: Scene, x: number, y: number, input: FieldInput): string {
-  const value = fieldIntensity(scene, x, y, input);
-  const stroke = y < scene.ground ? scene.farTrunks[y * scene.cols + x] : 0;
-  if (stroke > 0 && value < FAR_TRUNK_FADES) {
-    // Bark is not a ruled line either: here and there a stroke breaks.
-    return hash2(x, y, scene.seed + 23) < 0.12 ? ":" : FAR_STROKES[stroke];
-  }
-  return ditherChar(value, x, y);
-}
-
-/** One frame of the landscape as text rows joined by newlines. */
-export function renderField(scene: Scene, input: FieldInput): string {
+export function drawField(scene: Scene, input: FieldInput, covered?: Uint8Array | null): DotCanvas {
   const { cols, rows } = scene;
-  const lines: string[] = [];
-  for (let y = 0; y < rows; y++) {
-    let line = "";
-    for (let x = 0; x < cols; x++) {
-      line += input.covered && input.covered[y * cols + x] ? " " : fieldGlyph(scene, x, y, input);
+  const canvas = new DotCanvas(cols, rows);
+  const sampler = new FieldSampler(scene, input);
+  for (let py = 0; py < canvas.height; py++) {
+    const row = (py >> 2) * cols;
+    for (let px = 0; px < canvas.width; px++) {
+      if (covered && covered[row + (px >> 1)]) continue;
+      if (sampler.at(px, py) > bayer(px, py)) canvas.set(px, py);
     }
-    lines.push(line);
   }
-  return lines.join("\n");
+
+  // Far trunks show through thin air only: a sunbeam, fog or any light in front hides them.
+  for (let y = 0; y < scene.ground; y++) {
+    for (let x = 0; x < cols; x++) {
+      const index = y * cols + x;
+      const trunk = scene.farTrunks.cells[index];
+      if (trunk === 0 || (covered && covered[index])) continue;
+      if (sampler.level(x, y) < FAR_TRUNK_FADES) canvas.cells[index] |= trunk;
+    }
+  }
+  for (let index = 0; index < canvas.cells.length; index++) {
+    if (!covered || !covered[index]) canvas.cells[index] |= scene.blades.cells[index];
+  }
+  return canvas;
 }
 
 // ── Trees and creatures ─────────────────────────────────────────────────
 
 /**
- * Everything drawn over the landscape at one moment: the forest, the middle
- * tree as far as it has grown, and the weather's creatures. The wind moves
- * leaves here, and the fog takes cells away.
+ * Everything that stands in the landscape at one moment: the forest, the
+ * middle tree as far as it has grown, and the weather's creatures. The wind
+ * moves leaves here, and the fog takes dots and cells away.
  */
 export function compose(scene: Scene, input: { time: number; tick?: number }): Composition {
-  const { cols, rows, ground, seed, mood } = scene;
+  const { cols, rows, ground, mood } = scene;
   const { time } = input;
   const tick = input.tick ?? Infinity;
   const grid: (DrawCell | undefined)[] = new Array<DrawCell | undefined>(cols * rows);
   const cover = new Uint8Array(cols * rows);
   const windy = mood === "wind";
-  const foggy = mood === "fog";
+  const fog = mood === "fog" ? fogLevels(scene, time) : null;
 
-  // Where a tree stands. Creatures behind the trees are hidden by these cells only.
-  const solid = new Uint8Array(cols * rows);
-  // Trees keep a clear column on either side; small things only their own cell.
-  const place = (x: number, y: number, ch: string, kind: string, margin: number): void => {
+  // Cells that leaves are in: 1 for the forest's, 2 for the middle tree's.
+  // With the trunks, these are what hides anything that passes behind a tree.
+  const leafy = new Uint8Array(cols * rows);
+  const place = (x: number, y: number, ch: string, kind: string, tree: number): void => {
     if (x < 0 || x >= cols || y < 0 || y >= rows) return;
-    grid[y * cols + x] = { x, y, ch, kind };
-    if (margin > 0) solid[y * cols + x] = 1;
-    for (let dx = -margin; dx <= margin; dx++) {
-      if (x + dx >= 0 && x + dx < cols) cover[y * cols + x + dx] = 1;
-    }
+    const index = y * cols + x;
+    grid[index] = { x, y, ch, kind };
+    cover[index] = 1;
+    leafy[index] = tree;
   };
   const veiled = (x: number, y: number, veil: number): boolean =>
-    foggy && fogDensity(seed, x, y, time, rows) * veil > bayer(x, y);
-  // A leaf the wind has moved never lands on top of wood.
-  const onWood = (x: number, y: number): boolean => WOOD.has(grid[y * cols + x]?.kind ?? "");
-
-  // Furthest first: whatever is placed later is drawn over it.
-  for (const cell of scene.moon) place(cell.x, cell.y, cell.ch, cell.kind, 0);
+    fog !== null && fog[y * cols + x] * veil > bayer(x, y);
+  // A leaf the wind has moved never lands on a trunk.
+  const onWood = (x: number, y: number): boolean => x >= 0 && x < cols && scene.woodCells[y * cols + x] === 1;
 
   for (const cell of scene.scenery) {
     if (veiled(cell.x, cell.y, FOG_VEIL.scenery)) continue;
@@ -411,42 +599,117 @@ export function compose(scene: Scene, input: { time: number; tick?: number }): C
     place(x, cell.y, ch, cell.kind, 1);
   }
 
-  for (const cell of scene.tree.cells) {
-    if (revealTick(cell) > tick) continue;
-    const y = cell.y + scene.treeY;
-    const home = cell.x + scene.treeX;
-    const leaf = cell.kind === "leaf";
-    if (veiled(home, y, leaf ? FOG_VEIL.leaf : FOG_VEIL.wood)) continue;
-    const x = windy && leaf ? home + swayOffset(home, y, time, ground) : home;
-    if (x !== home && onWood(x, y)) continue;
-    place(x, y, cell.ch, cell.kind, 1);
+  for (const leaf of scene.tree.leaves) {
+    if (leafReveal(leaf) > tick) continue;
+    if (veiled(leaf.x, leaf.y, FOG_VEIL.leaf)) continue;
+    const x = windy ? leaf.x + swayOffset(leaf.x, leaf.y, time, ground) : leaf.x;
+    if (x !== leaf.x && onWood(x, leaf.y)) continue;
+    place(x, leaf.y, leaf.ch, "leaf", 2);
   }
 
   const weather = weatherAt(scene, time);
-  // A creature behind the trees is hidden as soon as any part of it is.
+  const hiding = (sprite: SpriteCell): boolean => {
+    if (sprite.front) return false;
+    const index = sprite.y * cols + sprite.x;
+    // What circles the middle tree goes behind that tree only; the rest goes behind every tree.
+    if (sprite.behind === "tree") return leafy[index] === 2 || scene.tree.trunkCells[index] === 1;
+    return leafy[index] !== 0 || scene.woodCells[index] === 1;
+  };
+  // A creature behind a tree is hidden as soon as any part of it is.
   const hidden = new Set<number>();
   for (const sprite of weather.cells) {
-    if (!sprite.front && sprite.group !== undefined && solid[sprite.y * cols + sprite.x]) hidden.add(sprite.group);
+    if (sprite.group !== undefined && hiding(sprite)) hidden.add(sprite.group);
   }
   for (const sprite of weather.cells) {
-    if (!sprite.front && (solid[sprite.y * cols + sprite.x] || hidden.has(sprite.group ?? -1))) continue;
+    if (hiding(sprite) || hidden.has(sprite.group ?? -1)) continue;
     place(sprite.x, sprite.y, sprite.ch, sprite.kind, 0);
   }
 
-  return { grid, cover, lights: weather.lights };
+  // The wood. On a clear day with the tree grown it never changes, and is kept.
+  let wood: DotCanvas;
+  let forest: DotCanvas;
+  let solid: DotCanvas;
+  if (fog === null && tick >= scene.tree.duration) {
+    wood = scene.still.treeInk.copy();
+    forest = scene.still.forestInk.copy();
+    solid = scene.still.solid;
+  } else {
+    const thinned = (dot: WoodDot, veil: number): boolean =>
+      fog !== null && fog[(dot.y >> 2) * cols + (dot.x >> 1)] * veil > bayer(dot.x, dot.y);
+    wood = new DotCanvas(cols, rows);
+    forest = new DotCanvas(cols, rows);
+    const body = new DotCanvas(cols, rows);
+    for (const dot of scene.tree.wood) {
+      if (dot.order > tick || thinned(dot, FOG_VEIL.wood)) continue;
+      body.set(dot.x, dot.y);
+      if (dot.ink) wood.set(dot.x, dot.y);
+    }
+    const front = body.halo();
+    for (const dot of scene.forestWood) {
+      if (thinned(dot, FOG_VEIL.forest)) continue;
+      body.set(dot.x, dot.y);
+      if (dot.ink && !front.has(dot.x, dot.y)) forest.set(dot.x, dot.y);
+    }
+    solid = body.halo();
+  }
+
+  const sky = weather.sky;
+  if (scene.moon) sky.add(scene.moon.ink);
+  for (const star of scene.stars) {
+    const twinkle = Math.sin(time * star.rate + star.phase);
+    if (twinkle < -0.55) continue;
+    sky.set(star.x, star.y);
+    // At its brightest a star grows arms.
+    if (twinkle > 0.86) {
+      sky.set(star.x - 1, star.y);
+      sky.set(star.x + 1, star.y);
+      sky.set(star.x, star.y - 1);
+      sky.set(star.x, star.y + 1);
+    }
+  }
+  sky.cut(solid);
+
+  // Sparks pass in front of the wood and behind the leaves, each in a pocket of dark.
+  const sparks = weather.sparks;
+  sparks.cutCells(cover);
+  if (sparks.count() > 0) {
+    const pocket = sparks.halo();
+    wood.cut(pocket);
+    forest.cut(pocket);
+    sky.cut(pocket);
+  }
+
+  wood.cutCells(cover);
+  forest.cutCells(cover);
+  sky.cutCells(cover);
+
+  return { grid, cover, forest, wood, sky, sparks, solid, lights: weather.lights, fog };
 }
 
-/** Both layers of one frame. */
+/** Every layer of one frame. */
 export function renderFrame(scene: Scene, input: FrameInput): Frame {
-  const { grid, cover, lights } = compose(scene, input);
+  const composition = compose(scene, input);
+  const { cover, lights, sparks, solid } = composition;
+  const field = drawField(
+    scene,
+    { time: input.time, glow: lights.length > 0 ? glowOf(scene, lights) : null, fog: composition.fog },
+    cover,
+  );
+  const light = drawLight(scene, input, cover);
+  // The landscape and the visitor's light are behind everything that stands or shines.
+  for (const layer of [field, light]) {
+    layer.cut(solid);
+    if (scene.moon) layer.cut(scene.moon.disc);
+    if (sparks.count() > 0) layer.cut(sparks.halo());
+  }
+
   return {
-    field: renderField(scene, {
-      time: input.time,
-      pointer: input.pointer,
-      ripples: input.ripples,
-      glow: lights.length > 0 ? glowOf(scene, lights) : null,
-      covered: cover,
-    }),
-    actors: gridToHtml(scene.cols, scene.rows, grid),
+    field: field.toText(),
+    light: light.toText(),
+    sky: composition.sky.toText(),
+    forest: composition.forest.toText(),
+    wood: composition.wood.toText(),
+    glyphs: gridToHtml(scene.cols, scene.rows, composition.grid),
+    sparks: sparks.toText(),
   };
 }

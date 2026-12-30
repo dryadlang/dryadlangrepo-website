@@ -34,14 +34,27 @@ pieces live in two places:
   `.prose` for rendered markdown. `AsciiBox.astro` and `AsciiFrame.tsx` wrap
   `.abox` for templates and React islands; `src/lib/ascii/box.ts` builds the
   same markup as a string.
-- `src/lib/ascii/` has the generators: a seeded tree (`bonsai.ts`), ordered
-  dithering with characters as pixels (`dither.ts`), value noise (`noise.ts`),
-  the forest around the home page's tree (`forest.ts`), its five kinds of
-  weather and what moves in each (`weather.ts`), and the two functions that
-  turn all of that into a frame (`scene.ts`). They are plain functions of a
-  seed and a clock, with no state, so any moment can be drawn and tested.
-  `?seed=123456` on any page reproduces a tree; on the home page the seed
-  picks the weather too, and `?mood=day|night|rain|fog|wind` overrides it.
+- `src/lib/ascii/` has the generators: a seeded tree for the header of the
+  inner pages (`bonsai.ts`), ordered dithering (`dither.ts`), value noise
+  (`noise.ts`), and the home page's scene: the tree in the middle (`tree.ts`),
+  the forest around it (`forest.ts`), its five kinds of weather and what moves
+  in each (`weather.ts`), and the functions that turn all of that into a frame
+  (`scene.ts`). They are plain functions of a seed and a clock, with no state,
+  so any moment can be drawn and tested. `?seed=123456` on any page reproduces
+  a tree; on the home page the seed picks the weather too, and
+  `?mood=day|night|rain|fog|wind` overrides it.
+- The home page's scene is drawn in two kinds of text on one grid. Leaves and
+  creatures are ordinary characters. Wood, light, soil and rain are Braille
+  patterns (U+2800 to U+28FF): each is a 2x4 block of dots, so those layers
+  have eight times the resolution of the letters and are still text.
+  `dots.ts` is the bitmap that prints itself as Braille, and `timber.ts` draws
+  trunks and limbs into it.
+
+The dots only join into an even matrix in a font made for it, so the site
+ships one: `public/fonts/dryad-dots-{regular,bold}.woff2`, 1.4 KB each, 256
+Braille patterns as wide as a JetBrains Mono character. It is generated, and
+only needs rebuilding to change the size or spacing of the dots:
+`uv run --with fonttools --with brotli python scripts/gen-dots-font.py`.
 
 `src/styles/ascii-strings.css` holds the long character runs the frames are
 cut from. It is generated: `node scripts/gen-ascii-strings.mjs`.

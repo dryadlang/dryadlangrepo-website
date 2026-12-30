@@ -189,14 +189,6 @@ describe("bonsai", () => {
     expect(tree.cells.some((cell) => cell.kind === "trunk" && cell.y === 5)).toBe(true);
   });
 
-  it("flares the foot of a tree that stands in the ground", () => {
-    const plain = growBonsai({ width: 57, height: 19, seed: 5, pot: false });
-    const rooted = growBonsai({ width: 57, height: 19, seed: 5, pot: false, roots: true });
-    const foot = (tree: typeof plain) => bonsaiLines(tree)[18].trim();
-    expect(foot(plain)).toBe("/|\\");
-    expect(foot(rooted)).toBe("_/|\\_");
-  });
-
   it("reveals wood on its growth tick and fades leaves in after theirs", () => {
     const tree = growBonsai({ width: 66, height: 19, seed: 9 });
     for (const cell of tree.cells) {

@@ -1,9 +1,12 @@
 // The forest around the middle tree: old trunks too tall to see the top of,
 // pines, the fringe of the canopy overhead, and what grows on the ground.
-// All of it is still. The wind and the fog act on it later, per frame.
+// Wood is drawn in dots and everything leafy in characters. All of it is
+// still. The wind and the fog act on it later, per frame.
 
+import { DOTS_X, DOTS_Y, DotCanvas } from "./dots";
 import { fbm } from "./noise";
 import { hash2, mulberry32, pick, randInt, randRange, type Rng } from "./prng";
+import { STEP, Timber, type WoodDot } from "./timber";
 
 export type SceneryKind = "wood" | "bush" | "grass" | "shroom";
 
@@ -26,19 +29,32 @@ export interface ForestOptions {
   clearing: { left: number; right: number };
 }
 
+export interface Forest {
+  /** Leaves, needles, grass and toadstools, as characters. */
+  cells: SceneryCell[];
+  /** Trunks, limbs and stems, as dots. */
+  wood: WoodDot[];
+}
+
 /** Foliage glyphs from the lit side to the shaded side. */
 const LEAF_TONES = "@&%*:.";
-const BARK = ["'", ":", ".", ")", "("];
 const NEEDLES = ["*", "'", "^", ":"];
 const GRASS = ['"', "'", ",", "v", ";"];
 
 class Plot {
   readonly cells: SceneryCell[] = [];
+  readonly timber: Timber;
+  /** The soil line, in dots. */
+  readonly soil: number;
 
   constructor(
     readonly cols: number,
+    rows: number,
     readonly ground: number,
-  ) {}
+  ) {
+    this.timber = new Timber(cols, rows);
+    this.soil = ground * DOTS_Y;
+  }
 
   put(x: number, y: number, ch: string, kind: SceneryKind, sways = false): void {
     if (x < 0 || x >= this.cols || y < 0 || y >= this.ground) return;
@@ -51,7 +67,7 @@ function leafGlyph(tone: number): string {
   return LEAF_TONES[index];
 }
 
-/** A small dithered clump of leaves, for the ends of side branches. */
+/** A small ragged clump of leaves, for the ends of side branches. Centre and radii in cells. */
 function clump(plot: Plot, rng: Rng, cx: number, cy: number, rx: number, ry: number): void {
   for (let y = Math.floor(cy - ry); y <= Math.ceil(cy + ry); y++) {
     for (let x = Math.floor(cx - rx); x <= Math.ceil(cx + rx); x++) {
@@ -64,12 +80,12 @@ function clump(plot: Plot, rng: Rng, cx: number, cy: number, rx: number, ry: num
 }
 
 /**
- * The line a trunk follows on its way up. No tree in a forest is straight:
- * each one leans a little and bends a little, at its own pace.
+ * The line a trunk follows on its way up, in dots. No tree in a forest is
+ * straight: each one leans a little and bends a little, at its own pace.
  */
-interface Bole {
+export interface Bole {
   x: number;
-  /** Columns gained per row of height. */
+  /** Dots gained sideways per dot of height. */
   lean: number;
   bend: number;
   pace: number;
@@ -81,77 +97,66 @@ function randomBole(rng: Rng, x: number, lean: number, bend: number): Bole {
     x,
     lean: randRange(rng, -lean, lean),
     bend: randRange(rng, bend * 0.4, bend),
-    pace: randRange(rng, 0.2, 0.45),
+    pace: randRange(rng, 0.05, 0.11),
     phase: randRange(rng, 0, Math.PI * 2),
   };
 }
 
-/** Column of the bole `up` rows above the ground. It starts exactly at `x`. */
-function boleAt(bole: Bole, up: number): number {
+/** Where the bole is `up` dots above the ground. It starts exactly at `x`. */
+export function boleAt(bole: Bole, up: number): number {
   return bole.x + bole.lean * up + bole.bend * (Math.sin(up * bole.pace + bole.phase) - Math.sin(bole.phase));
-}
-
-/** The stroke for one row of a line that moved `step` columns since the row below. */
-function strokeFor(step: number): string {
-  return step > 0 ? "/" : step < 0 ? "\\" : "|";
 }
 
 /**
  * An old tree whose crown is above the frame. It leans, bends and narrows as
- * it climbs, and most of them fork into two limbs part of the way up.
+ * it climbs; most fork into two limbs part of the way up, and most carry one
+ * low branch with a few leaves on it. `x` and `width` are in cells.
  */
 function tallTrunk(plot: Plot, rng: Rng, x: number, width: number): void {
-  const base = plot.ground - 1;
-  const bole = randomBole(rng, x + width / 2, 0.2, 2.2);
-  const forkAt = rng() < 0.6 ? Math.round(base * randRange(rng, 0.4, 0.7)) : Infinity;
-  const spread = randRange(rng, 0.45, 0.9);
-  const branchAt = rng() < 0.7 && base > 9 ? randInt(rng, 4, base - 4) : -1;
+  const { timber, soil } = plot;
+  const bole = randomBole(rng, (x + width / 2) * DOTS_X, 0.1, 4.6);
+  const girth = width * 1.1;
+  const forkAt = rng() < 0.6 ? soil * randRange(rng, 0.4, 0.7) : Infinity;
+  const spread = randRange(rng, 0.2, 0.42);
+  const branchAt = rng() < 0.7 && soil > 36 ? randRange(rng, 16, soil - 16) : -1;
   const branchSide = rng() < 0.5 ? -1 : 1;
+  let branched = false;
 
-  let before = Math.round(boleAt(bole, 0));
-  let limbLeft = 0;
-  let limbRight = 0;
-  for (let up = 0; up <= base; up++) {
-    const y = base - up;
-    const centre = Math.round(boleAt(bole, up));
-    const step = centre - before;
-    before = centre;
-    const girth = Math.max(1, Math.round(width - (up / base) * (width - 1.3)));
-    const left = centre - Math.floor(girth / 2);
-    const right = left + girth - 1;
-
+  // It starts a little under the soil line and leaves through the top of the frame.
+  for (let up = -2; up <= soil + 2; up += STEP) {
+    const y = soil - 1 - up;
+    const above = Math.max(0, up);
+    const centre = boleAt(bole, above);
+    const radius = girth * (1 - (0.4 * above) / soil) + girth * 0.7 * Math.exp(-above / 2.2);
     if (up < forkAt) {
-      plot.put(left, y, strokeFor(step), "wood");
-      if (girth > 1) plot.put(right, y, strokeFor(step), "wood");
-      for (let inside = left + 1; inside < right; inside++) {
-        if (rng() < 0.14) plot.put(inside, y, pick(rng, BARK), "wood");
-      }
-      if (up === 0) {
-        plot.put(left - 1, y, "/", "wood");
-        plot.put(right + 1, y, "\\", "wood");
-      }
-      if (up === branchAt) {
-        const edge = branchSide < 0 ? left : right;
-        plot.put(edge + branchSide, y, "_", "wood");
-        plot.put(edge + branchSide * 2, y - 1, branchSide < 0 ? "\\" : "/", "wood");
-        clump(plot, rng, edge + branchSide * 4, y - 2, randRange(rng, 2.5, 4), randRange(rng, 1, 1.6));
-      }
-      limbLeft = left;
-      limbRight = right;
+      timber.stamp(centre, y, radius, 0, true);
     } else {
       // Two limbs, drawing apart as they climb out of the frame.
-      const out = Math.floor((up - forkAt) * spread);
-      const nextLeft = centre - Math.floor(girth / 2) - out;
-      const nextRight = centre + Math.ceil(girth / 2) - 1 + out + (girth === 1 ? 1 : 0);
-      plot.put(nextLeft, y, up === forkAt ? "\\" : strokeFor(nextLeft - limbLeft), "wood");
-      plot.put(nextRight, y, up === forkAt ? "/" : strokeFor(nextRight - limbRight), "wood");
-      limbLeft = nextLeft;
-      limbRight = nextRight;
+      const out = (up - forkAt) * spread + radius * 0.35;
+      const limb = Math.max(0.8, radius * 0.62);
+      timber.stamp(centre - out, y, limb, 0, true);
+      timber.stamp(centre + out, y, limb, 0, true);
+    }
+
+    if (!branched && branchAt >= 0 && up >= branchAt && up < forkAt) {
+      branched = true;
+      // A low branch: out from the side, then turning up, with a few leaves at its end.
+      let bx = centre + branchSide * radius * 0.7;
+      let by = y;
+      let angle = branchSide * randRange(rng, 1.1, 1.45);
+      const span = randRange(rng, 9, 16);
+      for (let travelled = 0; travelled < span; travelled += STEP) {
+        angle -= branchSide * 0.035 * STEP;
+        bx += Math.sin(angle) * STEP;
+        by -= Math.cos(angle) * STEP;
+        timber.stamp(bx, by, Math.max(0.5, radius * 0.38 * (1 - travelled / span)), 0, false);
+      }
+      clump(plot, rng, bx / DOTS_X + branchSide * 1.5, by / DOTS_Y - 0.6, randRange(rng, 2.5, 4), randRange(rng, 1, 1.6));
     }
   }
 }
 
-/** A pine: tiers that widen downward, each starting narrower than the last ended. */
+/** A pine: tiers of needles that widen downward, each starting narrower than the last ended. */
 function pine(plot: Plot, rng: Rng, cx: number, height: number): void {
   const trunkRows = height >= 9 ? 2 : 1;
   const base = plot.ground - 1;
@@ -186,7 +191,12 @@ function pine(plot: Plot, rng: Rng, cx: number, height: number): void {
       inTier = 0;
     }
   }
-  for (let i = 0; i < trunkRows; i++) plot.put(at(base - i), base - i, "|", "wood");
+  // The stem, from under the soil line up into the lowest tier.
+  const stemDots = (trunkRows + 1) * DOTS_Y;
+  for (let up = -1; up <= stemDots; up += STEP) {
+    const stemX = (cx + 0.5) * DOTS_X + (up / DOTS_Y) * lean * DOTS_X;
+    plot.timber.stamp(stemX, plot.soil - 1 - up, up < 2 ? 1.3 : 0.9, 0, true);
+  }
 }
 
 /** Leaves hanging into the top of the frame: thin over the clearing, deep at the sides. */
@@ -258,63 +268,50 @@ function plantSide(plot: Plot, rng: Rng, from: number, to: number): void {
   }
 }
 
-export function growForest(options: ForestOptions): SceneryCell[] {
-  const { cols, ground, seed, clearing } = options;
+export function growForest(options: ForestOptions): Forest {
+  const { cols, rows, ground, seed, clearing } = options;
   const rng = mulberry32(seed ^ 0x5f3759df);
-  const plot = new Plot(cols, ground);
+  const plot = new Plot(cols, rows, ground);
   // Far things first: a later cell is drawn over an earlier one.
   fringe(plot, options);
   plantSide(plot, rng, 1, clearing.left - 3);
   plantSide(plot, rng, clearing.right + 3, cols - 3);
   undergrowth(plot, rng, options);
-  return plot.cells;
+  return { cells: plot.cells, wood: plot.timber.dots({ lit: 0.14, shaded: 0.62 }) };
 }
 
-/** What a far trunk draws in a cell, by the code stored for it. */
-export const FAR_STROKES = ["", "|", "/", "\\", ":"];
-
 /**
- * Trunks far behind everything, as one code per cell (an index into
- * FAR_STROKES, 0 for nothing). They lean and bend like the near ones, and the
+ * Trunks far behind everything, as hairlines: one dot wide, leaning and
+ * bending like the near ones. Some show both edges, some fork, and the
  * furthest are only dotted. The landscape layer draws them, as faintly as it
  * draws everything.
  */
-export function farTrunks(cols: number, ground: number, seed: number): Uint8Array {
+export function farTrunks(cols: number, rows: number, ground: number, seed: number): DotCanvas {
   const rng = mulberry32(seed ^ 0x2545f491);
-  const strokes = new Uint8Array(cols * ground);
-  const mark = (x: number, y: number, code: number): void => {
-    if (x >= 0 && x < cols && y >= 0 && y < ground) strokes[y * cols + x] = code;
-  };
-  let x = randInt(rng, 1, 7);
-  while (x < cols) {
-    const dotted = rng() < 0.45;
-    const bole = randomBole(rng, x, 0.24, 2.4);
-    const forkAt = !dotted && rng() < 0.5 ? Math.round(ground * randRange(rng, 0.45, 0.75)) : Infinity;
-    let before = x;
-    let left = x;
-    let right = x;
-    for (let up = 0; up < ground; up++) {
-      const y = ground - 1 - up;
-      const centre = Math.round(boleAt(bole, up));
-      const step = centre - before;
-      before = centre;
+  const canvas = new DotCanvas(cols, rows);
+  const soil = ground * DOTS_Y;
+  let x = randInt(rng, 2, 14);
+  while (x < canvas.width) {
+    const dotted = rng() < 0.4;
+    const bole = randomBole(rng, x, 0.12, 5);
+    // The nearer of them are wide enough to show both edges.
+    const girth = !dotted && rng() < 0.5 ? randInt(rng, 2, 3) : 0;
+    const forkAt = !dotted && rng() < 0.5 ? Math.round(soil * randRange(rng, 0.45, 0.75)) : Infinity;
+    for (let up = 0; up < soil; up++) {
+      const y = soil - 1 - up;
+      const centre = boleAt(bole, up);
       if (dotted) {
-        mark(centre, y, 4);
+        if (up % 2 === 0) canvas.set(Math.round(centre), y);
       } else if (up < forkAt) {
-        mark(centre, y, step > 0 ? 2 : step < 0 ? 3 : 1);
-        left = centre;
-        right = centre;
+        canvas.set(Math.round(centre), y);
+        if (girth > 0) canvas.set(Math.round(centre) + girth, y);
       } else {
-        const out = Math.floor((up - forkAt) * 0.6);
-        const nextLeft = centre - out;
-        const nextRight = centre + 1 + out;
-        mark(nextLeft, y, up === forkAt || nextLeft < left ? 3 : nextLeft > left ? 2 : 1);
-        mark(nextRight, y, up === forkAt || nextRight > right ? 2 : nextRight < right ? 3 : 1);
-        left = nextLeft;
-        right = nextRight;
+        const out = (up - forkAt) * 0.32;
+        canvas.set(Math.round(centre - out), y);
+        canvas.set(Math.round(centre + girth + out), y);
       }
     }
-    x += randInt(rng, 6, 13);
+    x += randInt(rng, 16, 34);
   }
-  return strokes;
+  return canvas;
 }

@@ -1,11 +1,16 @@
 // The forest's five moods and everything that moves in them: fairies by day,
 // fireflies at night, rain and frogs, fog, and wind in the leaves.
 //
+// Creatures with a shape (a fairy, a frog, a leaf in the air) are characters.
+// Anything finer (a raindrop, a firefly, a fairy's dust, a streak of wind) is
+// drawn in dots, which can move a fraction of a character at a time.
+//
 // Nothing here keeps state. Every creature and every drop is a function of
 // the seed and the clock, so a frame can be drawn (and tested) for any moment
 // without having played the ones before it.
 
 import { clamp01 } from "./dither";
+import { DOTS_X, DOTS_Y, DotCanvas } from "./dots";
 import { fbm } from "./noise";
 import { hash2 } from "./prng";
 import type { DrawCell } from "./render";
@@ -47,6 +52,7 @@ export interface Canopy {
   ry: number;
 }
 
+/** Sizes and positions here are in character cells. */
 export interface WeatherContext {
   cols: number;
   rows: number;
@@ -59,9 +65,16 @@ export interface WeatherContext {
   trunkX: number;
 }
 
-/** A glyph that is not part of a tree. `front` ones are drawn over the trees, the rest pass behind them. */
+/** A glyph that is not part of a tree. */
 export interface SpriteCell extends DrawCell {
+  /** Drawn over everything. A sprite that is not in front can be hidden: see `behind`. */
   front: boolean;
+  /**
+   * What hides a sprite that is not in front. Something that circles the
+   * middle tree is hidden by that tree alone; anything else passes behind
+   * the whole forest, which is what is assumed when this is left out.
+   */
+  behind?: "tree" | "forest";
   /**
    * Cells of one creature share a group. A creature behind the trees shows
    * whole or not at all, never as a wing sticking out of a leaf.
@@ -69,7 +82,7 @@ export interface SpriteCell extends DrawCell {
   group?: number;
 }
 
-/** A point of light that brightens the landscape around it. */
+/** A point of light that brightens the landscape around it. Position in cells. */
 export interface Light {
   x: number;
   y: number;
@@ -77,8 +90,13 @@ export interface Light {
 }
 
 export interface Weather {
+  /** Creatures drawn as characters. */
   cells: SpriteCell[];
   lights: Light[];
+  /** Dots that pass behind the trees: rain, streaks of wind, the dust of a fairy that is behind them. */
+  sky: DotCanvas;
+  /** Dots that pass in front of them: fireflies, the dust of a fairy that is in front. */
+  sparks: DotCanvas;
 }
 
 const TAU = Math.PI * 2;
@@ -100,12 +118,15 @@ function put(
   const cx = Math.round(x);
   const cy = Math.round(y);
   if (cx < 0 || cx >= ctx.cols || cy < 0 || cy >= ctx.rows) return;
-  out.push({ x: cx, y: cy, ch, kind, front, group });
+  // Only whole creatures have a group, and the only ones there are circle the middle tree.
+  const cell: SpriteCell = { x: cx, y: cy, ch, kind, front, group };
+  if (group !== undefined) cell.behind = "tree";
+  out.push(cell);
 }
 
 // ── Wind ────────────────────────────────────────────────────────────────
 
-/** A gust front travelling left to right: 0 in a lull, 1 at its peak. */
+/** A gust front travelling left to right: 0 in a lull, 1 at its peak. `x` in cells. */
 export function gustStrength(x: number, time: number): number {
   const wave = Math.sin(time * 2.2 - x * 0.09);
   const swell = 0.75 + 0.25 * Math.sin(time * 0.7 - x * 0.02);
@@ -132,7 +153,7 @@ export function leanGrass(ch: string, strength: number): string {
 
 // ── Fog ─────────────────────────────────────────────────────────────────
 
-/** Fog thickness in [0, 1]: drifting banks, heavier toward the ground. */
+/** Fog thickness in [0, 1] at a cell: drifting banks, heavier toward the ground. */
 export function fogDensity(seed: number, x: number, y: number, time: number, rows: number): number {
   const low = 0.55 + 0.45 * clamp01(y / rows);
   const bank = fbm(x * 0.035 + time * 0.05, y * 0.22 - time * 0.012, seed + 3, 3);
@@ -141,12 +162,13 @@ export function fogDensity(seed: number, x: number, y: number, time: number, row
 
 // ── Day: fairies ────────────────────────────────────────────────────────
 
-const DUST = ["*", "'", ".", "."];
+/** How many dots of dust a fairy leaves behind it, and how far back in time they reach. */
+const DUST_DOTS = 24;
+const DUST_SECONDS = 0.85;
 
 function fairies(ctx: WeatherContext, time: number, weather: Weather): void {
   const { canopy, seed } = ctx;
   const count = ctx.cols >= 80 ? 5 : 3;
-  const bodies: SpriteCell[] = [];
   for (let i = 0; i < count; i++) {
     const a = hash2(i, 1, seed + 61);
     const b = hash2(i, 2, seed + 61);
@@ -168,21 +190,29 @@ function fairies(ctx: WeatherContext, time: number, weather: Weather): void {
     const front = here.depth >= 0;
     const x = Math.round(here.x);
     const y = Math.round(here.y);
-    for (let k = 0; k < DUST.length; k++) {
-      const past = at(time - (k + 1) * 0.13);
-      const px = Math.round(past.x);
-      const py = Math.round(past.y);
-      if (py === y && Math.abs(px - x) <= 1) continue;
-      put(weather.cells, ctx, px, py, DUST[k], "dust", front);
+
+    // Dust: a trail of dots along where it has just been, thinning and settling as it ages.
+    // It is on the same side of the tree as the fairy that shed it.
+    const dust = front ? weather.sparks : weather.sky;
+    for (let k = 1; k <= DUST_DOTS; k++) {
+      const age = k / DUST_DOTS;
+      // Each mote flickers on its own; older ones are out more often.
+      if (hash2(i * 31 + k, Math.floor(time * 9 + k * 0.37), seed + 63) < age * 0.75) continue;
+      const past = at(time - age * DUST_SECONDS);
+      const scatter = (hash2(i * 31 + k, 7, seed + 63) - 0.5) * 3 * age;
+      const dx = Math.round(past.x * DOTS_X + scatter);
+      const dy = Math.round(past.y * DOTS_Y + DOTS_Y / 2 + scatter + age * 2.5);
+      // Not on top of the fairy that shed it.
+      if (Math.abs(dx - (x * DOTS_X + 1)) <= DOTS_X + 1 && dy >= y * DOTS_Y && dy < (y + 1) * DOTS_Y) continue;
+      dust.set(dx, dy);
     }
+
     const open = Math.floor(time * 7 + i * 1.3) % 2 === 0;
-    put(bodies, ctx, x - 1, y, open ? "}" : ">", "fairy", front, i);
-    put(bodies, ctx, x, y, "i", "fairy", front, i);
-    put(bodies, ctx, x + 1, y, open ? "{" : "<", "fairy", front, i);
+    put(weather.cells, ctx, x - 1, y, open ? "}" : ">", "fairy", front, i);
+    put(weather.cells, ctx, x, y, "i", "fairy", front, i);
+    put(weather.cells, ctx, x + 1, y, open ? "{" : "<", "fairy", front, i);
     if (front) weather.lights.push({ x: here.x, y: here.y, power: 0.5 });
   }
-  // All the dust goes down before any fairy, so no trail ever crosses a wing.
-  weather.cells.push(...bodies);
 }
 
 // ── Night: fireflies ────────────────────────────────────────────────────
@@ -200,38 +230,56 @@ function fireflies(ctx: WeatherContext, time: number, weather: Weather): void {
     // Each one blinks on its own clock, and is dark for most of it.
     const pulse = Math.sin(time * (0.5 + c * 0.9) + d * TAU);
     const glow = pulse > 0 ? pulse * pulse : 0;
-    if (glow > 0.55) put(weather.cells, ctx, x, y, "*", "firefly", true);
-    else if (glow > 0.2) put(weather.cells, ctx, x, y, ".", "glow", true);
-    if (glow > 0.2) weather.lights.push({ x, y, power: glow * 0.45 });
+    if (glow <= 0.2) continue;
+    const dx = Math.round(x * DOTS_X);
+    const dy = Math.round(y * DOTS_Y);
+    // A dot when it is dim, a small cross at full glow.
+    weather.sparks.set(dx, dy);
+    if (glow > 0.55) {
+      weather.sparks.set(dx - 1, dy);
+      weather.sparks.set(dx + 1, dy);
+      weather.sparks.set(dx, dy - 1);
+      weather.sparks.set(dx, dy + 1);
+    }
+    weather.lights.push({ x, y, power: glow * 0.45 });
   }
 }
 
 // ── Rain: drops and frogs ───────────────────────────────────────────────
 
-const STREAMS_PER_COLUMN = 2;
+/** Dots a drop moves sideways for every dot it falls. */
+const RAIN_SLANT = 0.16;
 
 function rain(ctx: WeatherContext, time: number, weather: Weather): void {
   const { seed } = ctx;
-  const span = ctx.rows + 6;
-  const floor = ctx.ground - 1;
-  for (let col = 0; col < ctx.cols; col++) {
-    for (let i = 0; i < STREAMS_PER_COLUMN; i++) {
-      const a = hash2(col, i, seed + 71);
-      if (a > 0.6) continue;
-      const b = hash2(col, i + 9, seed + 71);
-      const speed = 15 + b * 9;
-      const y = Math.floor(((time * speed + a * span * 7) % span) - 3);
-      if (y < 0) continue;
-      if (y < floor) {
-        // A streak, not a dot: the faster the drop, the longer its tail.
-        const length = b > 0.5 ? 3 : 2;
-        for (let k = 0; k < length && y - k >= 0; k++) {
-          put(weather.cells, ctx, col, y - k, k === length - 1 ? "'" : "|", "drop", false);
-        }
-      } else if (y <= floor + 1) {
-        // The moment it lands.
-        put(weather.cells, ctx, col, floor, y === floor ? "." : "_", "splash", false);
+  const soil = ctx.ground * DOTS_Y;
+  const width = ctx.cols * DOTS_X;
+  const span = soil + 28;
+  const streams = Math.round(ctx.cols * 1.5);
+  for (let i = 0; i < streams; i++) {
+    const a = hash2(i, 1, seed + 71);
+    const b = hash2(i, 2, seed + 71);
+    const speed = 62 + b * 38;
+    const fall = time * speed + a * span * 7;
+    // Every pass of a stream comes down a different column.
+    const pass = Math.floor(fall / span);
+    const head = (fall % span) - 14;
+    const entry = hash2(i, pass, seed + 72) * (width + soil * RAIN_SLANT) - soil * RAIN_SLANT;
+    const length = 6 + Math.round(b * 8);
+    if (head < soil) {
+      // A streak: the faster the drop, the longer its tail.
+      for (let k = 0; k < length; k++) {
+        const y = Math.floor(head) - k;
+        if (y < 0) break;
+        if (y < soil) weather.sky.set(Math.round(entry + y * RAIN_SLANT), y);
       }
+    } else if (head < soil + 9) {
+      // The moment it lands: a crown of droplets that opens and drops.
+      const landed = Math.round(entry + soil * RAIN_SLANT);
+      const open = 1 + Math.floor((head - soil) / 3);
+      weather.sky.set(landed - open, soil - 1 - (open < 3 ? open : 1));
+      weather.sky.set(landed + open, soil - 1 - (open < 3 ? open : 1));
+      if (open === 1) weather.sky.set(landed, soil - 1);
     }
   }
 }
@@ -288,7 +336,34 @@ function frogs(ctx: WeatherContext, time: number, weather: Weather): void {
   }
 }
 
-// ── Wind: loose leaves ──────────────────────────────────────────────────
+// ── Wind: streaks of air and loose leaves ───────────────────────────────
+
+/** Long thin lines that ride the gusts: the way wind is drawn when it has nothing to move. */
+function streaks(ctx: WeatherContext, time: number, weather: Weather): void {
+  const { seed } = ctx;
+  const soil = ctx.ground * DOTS_Y;
+  const width = ctx.cols * DOTS_X;
+  const count = Math.max(4, Math.round(ctx.ground * 0.7));
+  for (let i = 0; i < count; i++) {
+    const a = hash2(i, 1, seed + 83);
+    const b = hash2(i, 2, seed + 83);
+    const c = hash2(i, 3, seed + 83);
+    const length = 30 + Math.round(a * 44);
+    const span = width + length + 40;
+    const travel = time * (58 + a * 46) + b * span * 5;
+    const pass = Math.floor(travel / span);
+    const head = (travel % span) - 20;
+    // Each pass rides at a different height.
+    const level = (0.08 + 0.8 * hash2(i, pass, seed + 84)) * soil;
+    for (let k = 0; k < length; k++) {
+      // Solid at the head, breaking up toward the tail.
+      if (hash2(i * 53 + k, pass, seed + 85) < (k / length) ** 1.5) continue;
+      const x = Math.round(head - k);
+      const y = level + Math.sin(x * 0.06 + c * TAU) * 2.6 + Math.sin(x * 0.17 + b * TAU) * 0.9;
+      if (y < soil - 1) weather.sky.set(x, Math.round(y));
+    }
+  }
+}
 
 const TUMBLE = [",", "'", "`", "~", "-"];
 
@@ -311,12 +386,20 @@ function looseLeaves(ctx: WeatherContext, time: number, weather: Weather): void 
 
 /** Everything in the air and on the ground at one moment. */
 export function weatherAt(ctx: WeatherContext, time: number): Weather {
-  const weather: Weather = { cells: [], lights: [] };
+  const weather: Weather = {
+    cells: [],
+    lights: [],
+    sky: new DotCanvas(ctx.cols, ctx.rows),
+    sparks: new DotCanvas(ctx.cols, ctx.rows),
+  };
   if (ctx.mood === "day") fairies(ctx, time, weather);
   else if (ctx.mood === "night") fireflies(ctx, time, weather);
   else if (ctx.mood === "rain") {
     rain(ctx, time, weather);
     frogs(ctx, time, weather);
-  } else if (ctx.mood === "wind") looseLeaves(ctx, time, weather);
+  } else if (ctx.mood === "wind") {
+    streaks(ctx, time, weather);
+    looseLeaves(ctx, time, weather);
+  }
   return weather;
 }
