@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { RIPPLE_LIFE } from "../src/lib/ascii/clicks";
 import { DOTS_X, DOTS_Y, DotCanvas } from "../src/lib/ascii/dots";
 import { boleAt, farTrunks, growForest } from "../src/lib/ascii/forest";
 import {
@@ -11,7 +12,6 @@ import {
   glowOf,
   lightLevels,
   renderFrame,
-  RIPPLE_LIFE,
   type Scene,
 } from "../src/lib/ascii/scene";
 import {
@@ -574,6 +574,51 @@ describe("scene", () => {
     expect(problems).toEqual([]);
   });
 
+  it("plants toadstools, ferns and grass on open ground, never on a tree", () => {
+    const problems: string[] = [];
+    let toadstools = 0;
+    let scenes = 0;
+    for (const { cols, rows } of SIZES) {
+      for (let seed = 1; seed <= 40; seed++) {
+        const scene = createScene({ cols, rows, seed, mood: "night" });
+        const where = `seed ${seed} at ${cols}x${rows}`;
+        scenes += 1;
+        // Every cell a tree is in: trunks of the forest, the middle tree's wood, and leaves and needles.
+        const tree = new Set<number>();
+        for (let index = 0; index < scene.woodCells.length; index++) if (scene.woodCells[index]) tree.add(index);
+        for (const dot of scene.tree.wood) tree.add((dot.y >> 2) * cols + (dot.x >> 1));
+        for (const leaf of scene.tree.leaves) tree.add(leaf.y * cols + leaf.x);
+        for (const cell of scene.scenery) if (cell.kind === "bush") tree.add(cell.y * cols + cell.x);
+
+        const at = new Map<number, (typeof scene.scenery)[number]>();
+        for (const cell of scene.scenery) {
+          if (cell.kind === "bush") continue;
+          const index = cell.y * cols + cell.x;
+          // A character hides the dots of its cell, so one of these on a trunk would cut a hole in it.
+          if (tree.has(index)) problems.push(`${where}: ${cell.kind} "${cell.ch}" on a tree at ${cell.x},${cell.y}`);
+          if (at.has(index)) problems.push(`${where}: two things planted at ${cell.x},${cell.y}`);
+          at.set(index, cell);
+        }
+
+        // A toadstool is whole: a cap of three over a stem, with a clear cell on either side.
+        for (const cell of scene.scenery) {
+          if (cell.kind !== "shroom" || cell.ch !== "-") continue;
+          toadstools += 1;
+          const index = cell.y * cols + cell.x;
+          const cap = [at.get(index - 1)?.ch, at.get(index + 1)?.ch, at.get(index + cols)?.ch].join("");
+          if (cap !== "..|") problems.push(`${where}: a toadstool in pieces at ${cell.x},${cell.y}: "${cap}"`);
+          if (cell.y !== scene.ground - 2) problems.push(`${where}: a toadstool off the ground at ${cell.x},${cell.y}`);
+          for (const beside of [index - 2, index + 2, index + cols - 2, index + cols + 2]) {
+            if (tree.has(beside)) problems.push(`${where}: a toadstool against a tree at ${cell.x},${cell.y}`);
+          }
+        }
+      }
+    }
+    expect(problems.slice(0, 8)).toEqual([]);
+    // There is not always room for all of them, but most scenes have some.
+    expect(toadstools).toBeGreaterThan(scenes);
+  });
+
   it("keeps the wood of a clear day ready, and knows which cells hold a trunk", () => {
     const scene = createScene({ cols: 112, rows: 22, seed: 12, mood: "day" });
     const inked = scene.tree.wood.filter((dot) => dot.ink);
@@ -760,7 +805,7 @@ describe("scene", () => {
 
   it("pools light under the pointer and nowhere else", () => {
     expect(lightLevels(scene, {})).toBeNull();
-    expect(lightLevels(scene, { pointer: null, ripples: [] })).toBeNull();
+    expect(lightLevels(scene, { pointer: null, clicks: [] })).toBeNull();
     const width = scene.cols * DOTS_X;
     const light = lightLevels(scene, { pointer: { x: 70, y: 6 } })!;
     expect(light).toHaveLength(width * scene.rows * DOTS_Y);
@@ -778,7 +823,7 @@ describe("scene", () => {
   it("spreads a ring from a click, then lets it go", () => {
     const width = scene.cols * DOTS_X;
     // Half a second in, the ring is 18 dot heights out: 15 dots across.
-    const light = lightLevels(scene, { ripples: [{ x: 70, y: 10, age: 0.5 }] })!;
+    const light = lightLevels(scene, { clicks: [{ x: 70, y: 10, age: 0.5 }] })!;
     const at = (px: number, py: number): number => light[py * width + px];
     expect(at(140 + 15, 40)).toBeGreaterThan(0.5);
     expect(at(140, 40 + 18)).toBeGreaterThan(0.5);
@@ -787,14 +832,14 @@ describe("scene", () => {
     expect(at(140, 40)).toBe(0);
     expect(at(140 + 40, 40)).toBe(0);
     // It fades as it grows.
-    const later = lightLevels(scene, { ripples: [{ x: 70, y: 10, age: 1 }] })!;
+    const later = lightLevels(scene, { clicks: [{ x: 70, y: 10, age: 1 }] })!;
     expect(later[40 * width + 140 + 30]).toBeGreaterThan(0.2);
     expect(later[40 * width + 140 + 30]).toBeLessThan(at(140 + 15, 40));
     // Spent ripples, and ones not yet started, light nothing.
-    expect(lightLevels(scene, { ripples: [{ x: 70, y: 10, age: RIPPLE_LIFE + 0.1 }] })).toBeNull();
-    expect(lightLevels(scene, { ripples: [{ x: 70, y: 10, age: -1 }] })).toBeNull();
+    expect(lightLevels(scene, { clicks: [{ x: 70, y: 10, age: RIPPLE_LIFE + 0.1 }] })).toBeNull();
+    expect(lightLevels(scene, { clicks: [{ x: 70, y: 10, age: -1 }] })).toBeNull();
     // Two lights add up.
-    const both = lightLevels(scene, { pointer: { x: 77.5, y: 10 }, ripples: [{ x: 70, y: 10, age: 0.5 }] })!;
+    const both = lightLevels(scene, { pointer: { x: 77.5, y: 10 }, clicks: [{ x: 70, y: 10, age: 0.5 }] })!;
     expect(both[40 * width + 155]).toBeGreaterThan(at(155, 40) + 0.5);
   });
 
@@ -818,7 +863,7 @@ describe("scene", () => {
     expect(lost.count()).toBeGreaterThan(4);
     expect(around.count()).toBe(open.count() - lost.count());
     // A ring is thin: far fewer dots than the disc it encloses.
-    const ring = drawLight(scene, { ripples: [{ x: 56, y: 10, age: 0.8 }] });
+    const ring = drawLight(scene, { clicks: [{ x: 56, y: 10, age: 0.8 }] });
     expect(ring.count()).toBeGreaterThan(100);
     expect(ring.has(112, 40)).toBe(false);
   });
@@ -1125,7 +1170,7 @@ describe("scene", () => {
   });
 
   it("renders every layer of a frame, the same each time", () => {
-    const input = { time: 3, pointer: { x: 10, y: 4 }, ripples: [{ x: 20, y: 8, age: 0.3 }] };
+    const input = { time: 3, pointer: { x: 10, y: 4 }, clicks: [{ x: 20, y: 8, age: 0.3 }] };
     for (const mood of MOODS) {
       const built = createScene({ cols: 49, rows: 18, seed: 5, mood });
       const frame = renderFrame(built, input);
@@ -1163,7 +1208,7 @@ describe("scene", () => {
 
   it("keeps the landscape and the visitor's light out of the wood, the moon and the sparks", () => {
     const night = createScene({ cols: 112, rows: 22, seed: 12, mood: "night" });
-    const input = { time: 2, pointer: { x: 30, y: 6 }, ripples: [{ x: 60, y: 10, age: 0.5 }] };
+    const input = { time: 2, pointer: { x: 30, y: 6 }, clicks: [{ x: 60, y: 10, age: 0.5 }] };
     const made = compose(night, input);
     const frame = renderFrame(night, input);
     const read = (text: string): DotCanvas => {

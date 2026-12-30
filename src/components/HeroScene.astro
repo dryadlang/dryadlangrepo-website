@@ -7,8 +7,13 @@
 // redrawn a few times a second. Leaves and creatures are ordinary characters.
 // Wood, light, soil and rain are Braille patterns, set in a font of our own
 // in which every character is a 2x4 block of evenly spaced dots, so those
-// layers have eight times the resolution of the letters. The pointer carries
-// a light through the scene and a click sends out a ripple.
+// layers have eight times the resolution of the letters.
+//
+// The pointer carries a light through the scene, and a click sends out a
+// ring. Each kind of weather answers in its own way: fog parts round the
+// pointer and flows back like a fluid, fairies bolt from a click, frogs leap
+// away from one, and on a windy day a click on the middle tree shakes leaves
+// off it.
 import { createScene, renderFrame } from '../lib/ascii/scene';
 
 // Only seen with scripts off: one scene, rendered at build time.
@@ -43,8 +48,10 @@ const still = renderFrame(createScene({ cols: 112, rows: 22, seed: 12, mood: 'da
 </p>
 
 <script>
+  import { CLICK_MEMORY } from '../lib/ascii/clicks';
+  import { Flow } from '../lib/ascii/flow';
   import { randomSeed, seedFromQuery } from '../lib/ascii/prng';
-  import { RIPPLE_LIFE, createScene, renderFrame, type Frame, type Pointer, type Scene } from '../lib/ascii/scene';
+  import { createScene, renderFrame, type Frame, type Pointer, type Scene } from '../lib/ascii/scene';
   import { MOOD_PHRASE, moodFromQuery, moodFromSeed, nextMood, type Mood } from '../lib/ascii/weather';
 
   const GROWTH_TICKS_PER_SECOND = 15;
@@ -70,7 +77,12 @@ const still = renderFrame(createScene({ cols: 112, rows: 22, seed: 12, mood: 'da
     let scene: Scene;
     let grownAt = 0;
     let pointer: Pointer | null = null;
-    let ripples: { x: number; y: number; born: number }[] = [];
+    // Recent clicks. The forest reacts to them for a few seconds after their ring has faded.
+    let clicks: { x: number; y: number; born: number }[] = [];
+    // The fog is the one thing with a memory: how the pointer has stirred it.
+    let flow: Flow | null = null;
+    let stirredAt = 0;
+    let before: Pointer | null = null;
     let visible = true;
     let lastFrame = 0;
     // What each layer shows now. Most layers do not change from one frame to the next.
@@ -99,10 +111,12 @@ const still = renderFrame(createScene({ cols: 112, rows: 22, seed: 12, mood: 'da
     function plant(seed: number, mood: Mood, restart: boolean): void {
       const { cols, rows } = measure();
       scene = createScene({ cols, rows, seed, mood });
+      flow = mood === 'fog' ? new Flow(cols, rows) : null;
+      before = null;
       root.dataset.mood = mood;
       if (restart) {
         grownAt = performance.now();
-        ripples = [];
+        clicks = [];
       }
       if (label) {
         // The seed picks the weather; the link only names it when it was changed by hand.
@@ -112,14 +126,28 @@ const still = renderFrame(createScene({ cols: 112, rows: 22, seed: 12, mood: 'da
       draw(performance.now());
     }
 
+    // The fog follows the pointer. How fast the pointer is going is worked out
+    // from where it was a frame ago.
+    function stir(now: number): void {
+      const dt = Math.min(0.12, (now - stirredAt) / 1000);
+      stirredAt = now;
+      if (!flow || dt <= 0) return;
+      const vx = pointer && before ? (pointer.x - before.x) / dt : 0;
+      const vy = pointer && before ? (pointer.y - before.y) / dt : 0;
+      flow.step(dt, pointer ? { x: pointer.x, y: pointer.y, vx, vy } : null);
+      before = pointer;
+    }
+
     function draw(now: number): void {
-      ripples = ripples.filter((ripple) => now - ripple.born < RIPPLE_LIFE * 1000);
+      clicks = clicks.filter((click) => now - click.born < CLICK_MEMORY * 1000);
+      if (!calm.matches) stir(now);
       const frame: Frame = renderFrame(scene, {
         // With reduced motion the scene is one still picture of a grown tree.
         time: calm.matches ? 2 : now / 1000,
         tick: calm.matches ? undefined : ((now - grownAt) / 1000) * GROWTH_TICKS_PER_SECOND,
         pointer,
-        ripples: ripples.map((ripple) => ({ x: ripple.x, y: ripple.y, age: (now - ripple.born) / 1000 })),
+        clicks: clicks.map((click) => ({ x: click.x, y: click.y, age: (now - click.born) / 1000 })),
+        flow,
       });
       for (const name of LAYERS) {
         if (shown[name] === frame[name]) continue;
@@ -152,7 +180,9 @@ const still = renderFrame(createScene({ cols: 112, rows: 22, seed: 12, mood: 'da
     root.addEventListener('pointerdown', (event) => {
       if (calm.matches) return;
       const cell = toCell(event);
-      ripples.push({ x: cell.x, y: cell.y, born: performance.now() });
+      clicks.push({ x: cell.x, y: cell.y, born: performance.now() });
+      // A handful is plenty: each one costs every creature a look.
+      if (clicks.length > 8) clicks.shift();
     });
 
     new IntersectionObserver((entries) => {
@@ -342,6 +372,12 @@ const still = renderFrame(createScene({ cols: 112, rows: 22, seed: 12, mood: 'da
 
   .scene .k-frog {
     color: var(--color-accent);
+    font-weight: 700;
+  }
+
+  /* Leaves a click has shaken off the middle tree */
+  .scene .k-torn {
+    color: var(--ink-leaf);
     font-weight: 700;
   }
 

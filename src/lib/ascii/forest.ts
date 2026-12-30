@@ -27,6 +27,8 @@ export interface ForestOptions {
   seed: number;
   /** Columns kept free of trunks, for the tree in the middle. */
   clearing: { left: number; right: number };
+  /** 1 for every cell the middle tree needs to itself. Nothing small is planted in those. */
+  reserved?: Uint8Array;
 }
 
 export interface Forest {
@@ -43,6 +45,8 @@ const GRASS = ['"', "'", ",", "v", ";"];
 
 class Plot {
   readonly cells: SceneryCell[] = [];
+  /** Cells that hold a leaf or a needle of some tree. */
+  readonly leafy = new Set<number>();
   readonly timber: Timber;
   /** The soil line, in dots. */
   readonly soil: number;
@@ -59,6 +63,7 @@ class Plot {
   put(x: number, y: number, ch: string, kind: SceneryKind, sways = false): void {
     if (x < 0 || x >= this.cols || y < 0 || y >= this.ground) return;
     this.cells.push({ x, y, ch, kind, sways });
+    if (kind === "bush") this.leafy.add(y * this.cols + x);
   }
 }
 
@@ -217,31 +222,62 @@ function fringe(plot: Plot, options: ForestOptions): void {
   }
 }
 
-/** Grass, a few ferns and a few toadstools on the row above the soil. */
+/** How many spots a toadstool tries before giving up: some of the ground is taken. */
+const TOADSTOOL_TRIES = 8;
+
+/**
+ * Grass, a few ferns and a few toadstools on the row above the soil, wherever
+ * no tree stands. A character hides the dots of the cell it is in, so anything
+ * planted on a trunk would punch a hole in it.
+ */
 function undergrowth(plot: Plot, rng: Rng, options: ForestOptions): void {
-  const { cols, ground, seed, clearing } = options;
+  const { cols, ground, seed, clearing, reserved } = options;
   const y = ground - 1;
-  for (let x = 0; x < cols; x++) {
-    const h = hash2(x, 5, seed + 47);
-    if (h < 0.24) plot.put(x, y, GRASS[Math.floor((h / 0.24) * GRASS.length)], "grass", true);
-  }
-  const ferns = Math.max(1, Math.round(cols / 28));
-  for (let i = 0; i < ferns; i++) {
-    const x = randInt(rng, 2, cols - 3);
-    plot.put(x - 1, y, "\\", "grass", true);
-    plot.put(x, y, "|", "grass", true);
-    plot.put(x + 1, y, "/", "grass", true);
-  }
-  // Toadstools gather near the middle tree, the way they do around old roots.
+  const { wood } = plot.timber.cells();
+  const taken = new Set<number>();
+  const free = (x: number, row: number): boolean => {
+    if (x < 0 || x >= cols) return false;
+    const cell = row * cols + x;
+    return wood[cell] === 0 && !plot.leafy.has(cell) && !taken.has(cell) && !(reserved && reserved[cell]);
+  };
+
+  // Toadstools first, so the grass grows round them. They gather near the
+  // middle tree, the way they do around old roots.
   const middle = Math.round((clearing.left + clearing.right) / 2);
   const toadstools = cols >= 80 ? 5 : 2;
   for (let i = 0; i < toadstools; i++) {
-    const offset = randInt(rng, 5, Math.max(6, Math.round(cols * 0.2))) * (i % 2 === 0 ? -1 : 1);
-    const x = Math.min(cols - 2, Math.max(1, middle + offset));
-    plot.put(x - 1, y - 1, ".", "shroom");
-    plot.put(x, y - 1, "-", "shroom");
-    plot.put(x + 1, y - 1, ".", "shroom");
-    plot.put(x, y, "|", "wood");
+    for (let attempt = 0; attempt < TOADSTOOL_TRIES; attempt++) {
+      const offset = randInt(rng, 5, Math.max(6, Math.round(cols * 0.2))) * (i % 2 === 0 ? -1 : 1);
+      const x = middle + offset;
+      // The cap is three cells wide; it wants one clear cell beyond it on either side.
+      let clear = true;
+      for (let dx = -2; dx <= 2; dx++) if (!free(x + dx, y) || !free(x + dx, y - 1)) clear = false;
+      if (!clear) continue;
+      plot.put(x - 1, y - 1, ".", "shroom");
+      plot.put(x, y - 1, "-", "shroom");
+      plot.put(x + 1, y - 1, ".", "shroom");
+      plot.put(x, y, "|", "wood");
+      for (let dx = -1; dx <= 1; dx++) {
+        taken.add(y * cols + x + dx);
+        taken.add((y - 1) * cols + x + dx);
+      }
+      break;
+    }
+  }
+
+  const ferns = Math.max(1, Math.round(cols / 28));
+  for (let i = 0; i < ferns; i++) {
+    const x = randInt(rng, 2, cols - 3);
+    if (!free(x - 1, y) || !free(x, y) || !free(x + 1, y)) continue;
+    plot.put(x - 1, y, "\\", "grass", true);
+    plot.put(x, y, "|", "grass", true);
+    plot.put(x + 1, y, "/", "grass", true);
+    for (let dx = -1; dx <= 1; dx++) taken.add(y * cols + x + dx);
+  }
+
+  for (let x = 0; x < cols; x++) {
+    const h = hash2(x, 5, seed + 47);
+    if (h < 0.24 && free(x, y)) plot.put(x, y, GRASS[Math.floor((h / 0.24) * GRASS.length)], "grass", true);
   }
 }
 

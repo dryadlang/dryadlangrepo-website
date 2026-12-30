@@ -43,6 +43,14 @@ pieces live in two places:
   so any moment can be drawn and tested. `?seed=123456` on any page reproduces
   a tree; on the home page the seed picks the weather too, and
   `?mood=day|night|rain|fog|wind` overrides it.
+- Each weather answers the visitor in its own way. A click sends the fairies
+  of a clear day flying off, makes the frogs near it leap in the rain, and
+  shakes leaves off the middle tree in the wind. These are still plain
+  functions: the page keeps a list of recent clicks (`clicks.ts`) and hands
+  it to every frame, so a reaction depends only on where a click was and how
+  long ago. Fog is the exception. The pointer parts it like a fluid, and a
+  fluid has to remember where it was, so it has a small solver with state of
+  its own (`flow.ts`). With reduced motion none of this runs.
 - The home page's scene is drawn in two kinds of text on one grid. Leaves and
   creatures are ordinary characters. Wood, light, soil and rain are Braille
   patterns (U+2800 to U+28FF): each is a 2x4 block of dots, so those layers

@@ -7,8 +7,18 @@
 //
 // Nothing here keeps state. Every creature and every drop is a function of
 // the seed and the clock, so a frame can be drawn (and tested) for any moment
-// without having played the ones before it.
+// without having played the ones before it. Clicks do not change that: what a
+// click startles is worked out from where the click was and how long ago.
 
+import {
+  COLUMN,
+  fright,
+  RING_ROWS_PER_SECOND,
+  rowsApart,
+  sinceReached,
+  smoothstep,
+  type Click,
+} from "./clicks";
 import { clamp01 } from "./dither";
 import { DOTS_X, DOTS_Y, DotCanvas } from "./dots";
 import { fbm } from "./noise";
@@ -166,9 +176,26 @@ export function fogDensity(seed: number, x: number, y: number, time: number, row
 const DUST_DOTS = 24;
 const DUST_SECONDS = 0.85;
 
-function fairies(ctx: WeatherContext, time: number, weather: Weather): void {
+/**
+ * How near a click has to be to startle a fairy, in row heights. Fairies are
+ * skittish: a click almost anywhere among the trees sends them off, and only
+ * one right across a wide scene leaves them be.
+ */
+export const STARTLE_REACH = 40;
+/** Fright spreads through fairies faster than the ring does: this many row heights a second. */
+const FRIGHT_SPREADS = 2 * RING_ROWS_PER_SECOND;
+/** The longest a fairy takes to notice, in seconds. */
+const NOTICES_WITHIN = 0.5;
+/** Seconds a startled fairy takes to fly off, seconds before it turns back, and seconds it takes to drift home. */
+const FAIRY_BOLTS = 1;
+const FAIRY_AWAY = 3.4;
+const FAIRY_BACK = 2.8;
+
+function fairies(ctx: WeatherContext, time: number, weather: Weather, clicks: readonly Click[]): void {
   const { canopy, seed } = ctx;
   const count = ctx.cols >= 80 ? 5 : 3;
+  // Far enough to be out of the frame whichever way it goes, in row heights.
+  const flight = Math.max(ctx.rows * 1.2, ctx.cols * COLUMN * 0.75);
   for (let i = 0; i < count; i++) {
     const a = hash2(i, 1, seed + 61);
     const b = hash2(i, 2, seed + 61);
@@ -178,16 +205,51 @@ function fairies(ctx: WeatherContext, time: number, weather: Weather): void {
     const rx = Math.min(canopy.rx * (0.6 + c * 0.55) + 4, ctx.cols / 2 - 2);
     const level = canopy.y + (b - 0.4) * canopy.ry * 1.6;
     // A tilted orbit: the near half of the circle sits a little lower.
-    const at = (moment: number): { x: number; y: number; depth: number } => {
+    const orbit = (moment: number): { x: number; y: number; depth: number } => {
       const angle = moment * speed + b * TAU;
       const depth = Math.sin(angle);
       const bob = Math.sin(moment * 2.1 + i * 2.4) * 0.7;
       const y = Math.min(ctx.ground - 2, Math.max(1, level + depth * 1.3 + bob));
       return { x: canopy.x + Math.cos(angle) * rx, y, depth };
     };
+    // Where it is once clicks are counted in. A click sends it off, out to the
+    // side of the click it was on and up through the canopy, never down into
+    // the ground. After a while it drifts back.
+    const frights = clicks.map((click) => {
+      const then = orbit(time - click.age);
+      const apart = rowsApart(click.x, click.y, then.x, then.y);
+      const across = (then.x - click.x) * COLUMN;
+      // More sideways the further to the side it was; each fairy climbs at its own slope.
+      const out = Math.max(0.35, Math.abs(across) / Math.max(apart, 0.001));
+      const up = 0.45 + 0.5 * a;
+      const length = Math.hypot(out, up);
+      return {
+        click,
+        nearness: 1 - smoothstep((apart - STARTLE_REACH * 0.75) / (STARTLE_REACH * 0.25)),
+        // The nearest go first, and none takes long to notice.
+        delay: Math.min(NOTICES_WITHIN, apart / FRIGHT_SPREADS),
+        wayX: ((across >= 0 ? 1 : -1) * out) / length / COLUMN,
+        wayY: -up / length,
+      };
+    });
+    const at = (moment: number): { x: number; y: number; depth: number; fled: number } => {
+      const home = orbit(moment);
+      let fx = 0;
+      let fy = 0;
+      for (const { click, nearness, delay, wayX, wayY } of frights) {
+        if (nearness <= 0) continue;
+        // The click as it was at that moment.
+        const scare = fright(click.age - (time - moment) - delay, FAIRY_BOLTS, FAIRY_AWAY, FAIRY_BACK) * nearness;
+        fx += wayX * flight * scare;
+        fy += wayY * flight * scare;
+      }
+      return { x: home.x + fx, y: home.y + fy, depth: home.depth, fled: Math.hypot(fx * COLUMN, fy) };
+    };
 
     const here = at(time);
-    const front = here.depth >= 0;
+    const fleeing = here.fled > 1;
+    // One that is fleeing is in plain sight, whichever side of the tree it was on.
+    const front = here.depth >= 0 || fleeing;
     const x = Math.round(here.x);
     const y = Math.round(here.y);
 
@@ -207,7 +269,8 @@ function fairies(ctx: WeatherContext, time: number, weather: Weather): void {
       dust.set(dx, dy);
     }
 
-    const open = Math.floor(time * 7 + i * 1.3) % 2 === 0;
+    // Wings beat twice as fast in a fright.
+    const open = Math.floor(time * (fleeing ? 15 : 7) + i * 1.3) % 2 === 0;
     put(weather.cells, ctx, x - 1, y, open ? "}" : ">", "fairy", front, i);
     put(weather.cells, ctx, x, y, "i", "fairy", front, i);
     put(weather.cells, ctx, x + 1, y, open ? "{" : "<", "fairy", front, i);
@@ -289,7 +352,17 @@ const HOP_SECONDS = 0.55;
 /** Where a frog is after hop k: out two steps and back, over and over. */
 const HOP_PATTERN = [0, 1, 2, 1];
 
-function frogs(ctx: WeatherContext, time: number, weather: Weather): void {
+/** How near a click has to be to frighten a frog, in row heights: about as far as its ring is seen to go. */
+export const FROG_SCARE_REACH = 15;
+/** Columns a frightened frog puts between itself and the click, if its stretch of ground allows. */
+const FROG_BOLT = 6;
+/** Seconds its leap takes, and seconds it then keeps its distance before hopping back. */
+const FROG_LEAP = 0.45;
+const FROG_AWAY = 2.8;
+/** Seconds its eyes stay wide. */
+const FROG_STARES = 1.5;
+
+function frogs(ctx: WeatherContext, time: number, weather: Weather, clicks: readonly Click[]): void {
   const { seed } = ctx;
   const count = Math.max(2, Math.round(ctx.cols / 14));
   const lane = ctx.cols / count;
@@ -311,23 +384,61 @@ function frogs(ctx: WeatherContext, time: number, weather: Weather): void {
     const step = reach * (c < 0.5 ? -1 : 1);
     const home = middle - step;
     const period = 3.5 + b * 4;
-    const cycle = time / period + c;
-    const hop = Math.floor(cycle);
-    const into = fract(cycle) * period;
     const spot = (k: number): number => home + step * HOP_PATTERN[((k % 4) + 4) % 4];
-
-    let x = spot(hop);
-    let lift = 0;
-    if (into < HOP_SECONDS) {
+    // What it does left to itself: where it is at a moment, and how far off the ground.
+    const routine = (moment: number): { x: number; lift: number } => {
+      const cycle = moment / period + c;
+      const hop = Math.floor(cycle);
+      const into = fract(cycle) * period;
+      if (into >= HOP_SECONDS) return { x: spot(hop), lift: 0 };
       const u = into / HOP_SECONDS;
-      x = spot(hop - 1) + (spot(hop) - spot(hop - 1)) * u;
-      lift = Math.round(Math.sin(u * Math.PI) * 2.2);
+      return { x: spot(hop - 1) + (spot(hop) - spot(hop - 1)) * u, lift: Math.round(Math.sin(u * Math.PI) * 2.2) };
+    };
+    const now = routine(time);
+    let lift = now.lift;
+    let left = Math.min(ctx.cols - FROG_WIDTH, Math.max(0, Math.round(now.x - FROG_WIDTH / 2)));
+
+    // A click nearby: when its ring gets here the frog leaps away from it, high,
+    // sits where it landed with its eyes wide, and after a while hops back.
+    let bolt = 0;
+    let leap = 0;
+    let staring = false;
+    for (const click of clicks) {
+      if (rowsApart(click.x, click.y, middle, ctx.ground - 1) > FROG_SCARE_REACH) continue;
+      const since = sinceReached(click, middle, ctx.ground - 1);
+      if (since <= 0 || since >= FROG_LEAP + FROG_AWAY + HOP_SECONDS) continue;
+      // Away from the click, judged from where the frog was when the ring got to it.
+      const side = routine(time - since).x >= click.x ? 1 : -1;
+      if (since < FROG_LEAP) {
+        const u = since / FROG_LEAP;
+        bolt += side * FROG_BOLT * smoothstep(u);
+        leap = Math.max(leap, Math.sin(u * Math.PI) * 3.6);
+      } else if (since < FROG_LEAP + FROG_AWAY) {
+        bolt += side * FROG_BOLT;
+      } else {
+        const u = (since - FROG_LEAP - FROG_AWAY) / HOP_SECONDS;
+        bolt += side * FROG_BOLT * (1 - smoothstep(u));
+        leap = Math.max(leap, Math.sin(u * Math.PI) * 2.2);
+      }
+      if (since < FROG_STARES) staring = true;
     }
-    const left = Math.min(ctx.cols - FROG_WIDTH, Math.max(0, Math.round(x - FROG_WIDTH / 2)));
+    if (bolt !== 0) {
+      // It stays on its own stretch of ground, and on its own side of the middle tree.
+      const leftOfTree = middle < ctx.trunkX;
+      const lowest = Math.max(0, Math.ceil(i * lane), leftOfTree ? 0 : ctx.trunkX + 3);
+      const highest = Math.min(
+        ctx.cols - FROG_WIDTH,
+        Math.floor((i + 1) * lane) - FROG_WIDTH,
+        leftOfTree ? ctx.trunkX - 3 - FROG_WIDTH : ctx.cols,
+      );
+      left = Math.min(Math.max(highest, left), Math.max(Math.min(lowest, left), Math.round(left + bolt)));
+    }
+    lift = Math.max(lift, Math.round(leap));
+
     const feet = ctx.ground - 1 - lift;
     const blinking = fract(time * 0.31 + a) < 0.05;
-    const croaking = lift === 0 && fract(time / (2.4 + a * 2) + b) < 0.14;
-    const eyes = blinking ? "@--@" : "@..@";
+    const croaking = lift === 0 && !staring && fract(time / (2.4 + a * 2) + b) < 0.14;
+    const eyes = staring ? "@OO@" : blinking ? "@--@" : "@..@";
     const body = lift > 0 ? "/--\\" : croaking ? "(oo)" : "(--)";
     for (let k = 0; k < FROG_WIDTH; k++) {
       put(weather.cells, ctx, left + k, feet - 1, eyes[k], "frog", true);
@@ -384,19 +495,78 @@ function looseLeaves(ctx: WeatherContext, time: number, weather: Weather): void 
   }
 }
 
-/** Everything in the air and on the ground at one moment. */
-export function weatherAt(ctx: WeatherContext, time: number): Weather {
+/** How near a click has to be to a leaf to shake it loose, in row heights. */
+export const TEAR_REACH = 4.2;
+/** Seconds before a leaf that blew away has grown back: this long, and up to half as long again. */
+export const REGROW_SECONDS = 4.5;
+
+export interface TornLeaf {
+  x: number;
+  y: number;
+  ch: string;
+}
+
+/**
+ * What the clicks of a windy day have done to one leaf of the middle tree.
+ * A click on the tree shakes loose most of the leaves around it; the wind
+ * takes them, and they grow back a few seconds later, one by one.
+ *
+ * Returns null for a leaf that is where it grew, where it is now for one in
+ * the air, and "gone" for one that has left the frame and not grown back yet.
+ */
+export function tornLeaf(
+  ctx: WeatherContext,
+  leaf: { x: number; y: number; ch: string },
+  clicks: readonly Click[],
+): TornLeaf | "gone" | null {
+  if (clicks.length === 0) return null;
+  const { seed } = ctx;
+  const regrow = REGROW_SECONDS * (1 + 0.5 * hash2(leaf.x, leaf.y, seed + 90));
+
+  // Oldest shake first. One only counts if the leaf was on the tree when it came.
+  let torn: { click: Click; since: number } | null = null;
+  const shakes = clicks
+    .map((click) => ({ click, since: sinceReached(click, leaf.x, leaf.y) }))
+    .filter((shake) => shake.since > 0)
+    .sort((one, other) => other.since - one.since);
+  for (const shake of shakes) {
+    if (torn && torn.since - shake.since < regrow) continue;
+    const apart = rowsApart(shake.click.x, shake.click.y, leaf.x, leaf.y);
+    if (apart > TEAR_REACH) continue;
+    // The nearer the click, the surer. The same click always takes the same leaves.
+    const luck = hash2(leaf.x + Math.round(shake.click.x * 3) * 131, leaf.y + Math.round(shake.click.y * 3) * 57, seed + 87);
+    if (luck < 0.9 * (1 - (apart / TEAR_REACH) ** 2)) torn = shake;
+  }
+  if (!torn || torn.since >= regrow) return null;
+
+  const a = hash2(leaf.x, leaf.y, seed + 88);
+  const b = hash2(leaf.x, leaf.y, seed + 89);
+  const t = torn.since;
+  // Thrown outward by the shake, lifted, then carried off downwind as it sinks.
+  const thrown = (leaf.x - torn.click.x) * 0.5 * (1 - Math.exp(-t / 0.2));
+  const carried = (10 + 16 * a) * t * (0.35 + 0.65 * clamp01(t / 0.6));
+  const flutter = Math.sin(t * (6 + a * 4) + b * TAU) * 0.5 * clamp01(t / 0.3);
+  const x = Math.round(leaf.x + thrown + carried);
+  const y = Math.min(ctx.ground - 1, Math.round(leaf.y - (2.5 + 3.5 * b) * t + 2.6 * t * t + flutter));
+  if (x < 0 || x >= ctx.cols || y < 0) return "gone";
+  // It is still itself for a moment, then it is just something tumbling.
+  const ch = t < 0.2 ? leaf.ch : TUMBLE[Math.floor(t * 9 + a * 5) % TUMBLE.length];
+  return { x, y, ch };
+}
+
+/** Everything in the air and on the ground at one moment. `clicks` are the recent ones, if any. */
+export function weatherAt(ctx: WeatherContext, time: number, clicks: readonly Click[] = []): Weather {
   const weather: Weather = {
     cells: [],
     lights: [],
     sky: new DotCanvas(ctx.cols, ctx.rows),
     sparks: new DotCanvas(ctx.cols, ctx.rows),
   };
-  if (ctx.mood === "day") fairies(ctx, time, weather);
+  if (ctx.mood === "day") fairies(ctx, time, weather, clicks);
   else if (ctx.mood === "night") fireflies(ctx, time, weather);
   else if (ctx.mood === "rain") {
     rain(ctx, time, weather);
-    frogs(ctx, time, weather);
+    frogs(ctx, time, weather, clicks);
   } else if (ctx.mood === "wind") {
     streaks(ctx, time, weather);
     looseLeaves(ctx, time, weather);

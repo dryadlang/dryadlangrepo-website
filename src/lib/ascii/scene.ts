@@ -5,10 +5,14 @@
 // ordinary characters: leaves, grass, fairies, frogs. The rest are set in
 // Braille patterns, where every character is a 2x4 block of dots, so light,
 // soil, rain and wood are drawn at eight times the resolution of the letters
-// around them. Every layer is a pure function of the scene and the clock.
+// around them. Every layer is a function of the scene, the clock and what the
+// visitor is doing: where the pointer is, where the recent clicks were, and
+// how the fog has been stirred.
 
+import { COLUMN, RIPPLE_LIFE, RIPPLE_SPEED, type Click } from "./clicks";
 import { bayer, clamp01 } from "./dither";
 import { DOTS_X, DOTS_Y, DotCanvas } from "./dots";
+import type { Flow } from "./flow";
 import { farTrunks, growForest, type SceneryCell } from "./forest";
 import { fbm, valueNoise } from "./noise";
 import { hash2, mulberry32, randInt, randRange } from "./prng";
@@ -21,6 +25,7 @@ import {
   leanGrass,
   moodFromSeed,
   swayOffset,
+  tornLeaf,
   weatherAt,
   type Canopy,
   type Light,
@@ -41,14 +46,6 @@ export interface Pointer {
   /** Position in character cells. */
   x: number;
   y: number;
-}
-
-export interface Ripple {
-  /** Position in character cells. */
-  x: number;
-  y: number;
-  /** Seconds since it started. */
-  age: number;
 }
 
 export interface Star {
@@ -102,6 +99,8 @@ export interface FieldInput {
   glow?: Float32Array | null;
   /** Fog thickness per cell, if it has already been worked out for this frame. */
   fog?: Float32Array | null;
+  /** The share of its air each cell has lost to the pointer, where the fog has been stirred. */
+  thin?: Float32Array | null;
 }
 
 export interface FrameInput {
@@ -109,7 +108,10 @@ export interface FrameInput {
   /** Growth clock of the middle tree. Leave out for a fully grown one. */
   tick?: number;
   pointer?: Pointer | null;
-  ripples?: readonly Ripple[];
+  /** Recent clicks. Each sends out a ring, and the ring startles what it reaches. */
+  clicks?: readonly Click[];
+  /** How the pointer has stirred the fog. Only a foggy scene looks at it. */
+  flow?: Flow | null;
 }
 
 export interface Composition {
@@ -132,7 +134,7 @@ export interface Composition {
 export interface Frame {
   /** Dot layers, back to front, as rows of Braille text. */
   field: string;
-  /** The pointer's light and the ripples of clicks. Empty when there are none. */
+  /** The pointer's light and the rings of clicks. Empty when there are none. */
   light: string;
   sky: string;
   forest: string;
@@ -143,12 +145,8 @@ export interface Frame {
 }
 
 const GROUND_ROWS = 2;
-/** Seconds a ripple lasts. */
-export const RIPPLE_LIFE = 1.6;
-/** Dots a ripple's ring travels per second. */
-const RIPPLE_SPEED = 36;
 /** A dot is a little wider than it is tall. Distances are measured in dot heights. */
-const DOT_ASPECT = 1.2;
+const DOT_ASPECT = (COLUMN * DOTS_Y) / DOTS_X;
 
 /** How much of a tree the fog can swallow: the far ones nearly whole. */
 const FOG_VEIL = { scenery: 1.15, forest: 0.95, leaf: 0.7, wood: 0.4 };
@@ -201,7 +199,7 @@ export function createScene(options: SceneOptions): Scene {
 
   const reach = Math.max(6, Math.round(Math.min(cols * 0.3, (right - left) * 0.32)));
   const clearing = { left: tree.trunkX - reach, right: tree.trunkX + reach };
-  const forest = growForest({ cols, rows, ground, seed, clearing });
+  const forest = growForest({ cols, rows, ground, seed, clearing, reserved: taken });
   const scenery = forest.cells.filter((cell) => !taken[cell.y * cols + cell.x]);
 
   const forestBody = new DotCanvas(cols, rows);
@@ -333,12 +331,34 @@ function nightSky(
 /** How light the soil is in each mood. */
 const SOIL: Record<Mood, number> = { day: 1, night: 0.62, rain: 0.88, fog: 0.9, wind: 1 };
 
-/** Fog thickness for every cell above the soil. */
-export function fogLevels(scene: Scene, time: number): Float32Array {
+/** The flow, if it is this scene's and there is anything moving in it. */
+function stirOf(scene: Scene, flow?: Flow | null): Flow | null {
+  return flow && flow.moving && scene.mood === "fog" && flow.cols === scene.cols && flow.rows === scene.rows ? flow : null;
+}
+
+/** How thick a heap of pushed-up fog can get, on top of whatever fog was there. */
+const HEAPED_FOG = 0.75;
+
+/**
+ * Fog thickness for every cell. Where the pointer has stirred it, the fog in
+ * a cell is the fog that was carried there, less what was pushed out of it or
+ * plus what was heaped up in it.
+ */
+export function fogLevels(scene: Scene, time: number, flow?: Flow | null): Float32Array {
   const { cols, rows, seed } = scene;
   const fog = new Float32Array(cols * rows);
+  const stirred = stirOf(scene, flow);
   for (let y = 0; y < rows; y++) {
-    for (let x = 0; x < cols; x++) fog[y * cols + x] = fogDensity(seed, x, y, time, rows);
+    for (let x = 0; x < cols; x++) {
+      const index = y * cols + x;
+      if (!stirred) {
+        fog[index] = fogDensity(seed, x, y, time, rows);
+        continue;
+      }
+      const carried = fogDensity(seed, x - stirred.shiftX[index], y - stirred.shiftY[index], time, rows);
+      const gap = stirred.gap[index];
+      fog[index] = gap >= 0 ? carried * (1 - gap) : Math.min(1, carried - gap * HEAPED_FOG);
+    }
   }
   return fog;
 }
@@ -348,7 +368,14 @@ export function fogLevels(scene: Scene, time: number): Float32Array {
  * added. The slow, smooth things live here (haze, fog), which is why one
  * value per cell is enough.
  */
-function airLevel(scene: Scene, x: number, y: number, time: number, fog: Float32Array | null): number {
+function airLevel(
+  scene: Scene,
+  x: number,
+  y: number,
+  time: number,
+  fog: Float32Array | null,
+  thin: Float32Array | null,
+): number {
   const { ground, mood } = scene;
   const height = (ground - y) / ground;
   // Haze gathers at mid height, between the undergrowth and the canopy.
@@ -356,7 +383,8 @@ function airLevel(scene: Scene, x: number, y: number, time: number, fog: Float32
   const band = Math.exp(-offset * offset);
   if (mood === "fog") {
     const density = fog ? fog[y * scene.cols + x] : fogDensity(scene.seed, x, y, time, scene.rows);
-    return 0.05 + density * 0.55;
+    // Where the pointer has parted the fog, the thin haze between the banks goes with it.
+    return 0.05 * (thin ? 1 - Math.max(0, thin[y * scene.cols + x]) : 1) + density * 0.55;
   }
   // Rain raises a mist off the ground.
   if (mood === "rain") return 0.012 + 0.1 * Math.exp(-(ground - 1 - y) / 1.4);
@@ -410,7 +438,7 @@ export class FieldSampler {
     const index = y * this.scene.cols + x;
     let level = this.levels[index];
     if (level < 0) {
-      level = airLevel(this.scene, x, y, this.input.time, this.input.fog ?? null);
+      level = airLevel(this.scene, x, y, this.input.time, this.input.fog ?? null, this.input.thin ?? null);
       if (this.input.glow) level += this.input.glow[index];
       this.levels[index] = level;
     }
@@ -434,7 +462,7 @@ export class FieldSampler {
 
 /** How far the pointer's light reaches, in dot heights. */
 const POINTER_REACH = 30;
-/** How far either side of a ripple's ring its light reaches. */
+/** How far either side of a click's ring its light reaches. */
 const RING_REACH = 8;
 
 /**
@@ -443,11 +471,12 @@ const RING_REACH = 8;
  */
 export function lightLevels(
   scene: Scene,
-  input: { pointer?: Pointer | null; ripples?: readonly Ripple[] },
+  input: { pointer?: Pointer | null; clicks?: readonly Click[] },
 ): Float32Array | null {
   const width = scene.cols * DOTS_X;
   const height = scene.rows * DOTS_Y;
-  const rings = (input.ripples ?? []).filter((ripple) => ripple.age >= 0 && ripple.age <= RIPPLE_LIFE);
+  // A click is remembered for longer than its ring is seen.
+  const rings = (input.clicks ?? []).filter((click) => click.age >= 0 && click.age <= RIPPLE_LIFE);
   if (!input.pointer && rings.length === 0) return null;
 
   const light = new Float32Array(width * height);
@@ -470,10 +499,10 @@ export function lightLevels(
       0.85 * Math.exp(-(distance * distance) / 150),
     );
   }
-  for (const ripple of rings) {
-    const reach = ripple.age * RIPPLE_SPEED;
-    const power = 0.95 * (1 - ripple.age / RIPPLE_LIFE);
-    shine(ripple.x * DOTS_X, ripple.y * DOTS_Y, reach + RING_REACH, (distance) => {
+  for (const click of rings) {
+    const reach = click.age * RIPPLE_SPEED;
+    const power = 0.95 * (1 - click.age / RIPPLE_LIFE);
+    shine(click.x * DOTS_X, click.y * DOTS_Y, reach + RING_REACH, (distance) => {
       const off = distance - reach;
       return off < -RING_REACH ? 0 : power * Math.exp(-(off * off) / 9);
     });
@@ -484,7 +513,7 @@ export function lightLevels(
 /** The visitor's light as dots, dithered like everything else. */
 export function drawLight(
   scene: Scene,
-  input: { pointer?: Pointer | null; ripples?: readonly Ripple[] },
+  input: { pointer?: Pointer | null; clicks?: readonly Click[] },
   covered?: Uint8Array | null,
 ): DotCanvas {
   const canvas = new DotCanvas(scene.cols, scene.rows);
@@ -562,16 +591,21 @@ export function drawField(scene: Scene, input: FieldInput, covered?: Uint8Array 
 /**
  * Everything that stands in the landscape at one moment: the forest, the
  * middle tree as far as it has grown, and the weather's creatures. The wind
- * moves leaves here, and the fog takes dots and cells away.
+ * moves leaves here, a click in the wind tears some off, and the fog takes
+ * dots and cells away.
  */
-export function compose(scene: Scene, input: { time: number; tick?: number }): Composition {
+export function compose(
+  scene: Scene,
+  input: { time: number; tick?: number; clicks?: readonly Click[]; flow?: Flow | null },
+): Composition {
   const { cols, rows, ground, mood } = scene;
   const { time } = input;
   const tick = input.tick ?? Infinity;
+  const clicks = input.clicks ?? [];
   const grid: (DrawCell | undefined)[] = new Array<DrawCell | undefined>(cols * rows);
   const cover = new Uint8Array(cols * rows);
   const windy = mood === "wind";
-  const fog = mood === "fog" ? fogLevels(scene, time) : null;
+  const fog = mood === "fog" ? fogLevels(scene, time, input.flow) : null;
 
   // Cells that leaves are in: 1 for the forest's, 2 for the middle tree's.
   // With the trunks, these are what hides anything that passes behind a tree.
@@ -599,15 +633,25 @@ export function compose(scene: Scene, input: { time: number; tick?: number }): C
     place(x, cell.y, ch, cell.kind, 1);
   }
 
+  // Leaves a click has shaken off the middle tree, on their way out of the frame.
+  const loose: DrawCell[] = [];
   for (const leaf of scene.tree.leaves) {
     if (leafReveal(leaf) > tick) continue;
     if (veiled(leaf.x, leaf.y, FOG_VEIL.leaf)) continue;
+    if (windy) {
+      const torn = tornLeaf(scene, leaf, clicks);
+      if (torn === "gone") continue;
+      if (torn) {
+        loose.push({ ...torn, kind: "torn" });
+        continue;
+      }
+    }
     const x = windy ? leaf.x + swayOffset(leaf.x, leaf.y, time, ground) : leaf.x;
     if (x !== leaf.x && onWood(x, leaf.y)) continue;
     place(x, leaf.y, leaf.ch, "leaf", 2);
   }
 
-  const weather = weatherAt(scene, time);
+  const weather = weatherAt(scene, time, clicks);
   const hiding = (sprite: SpriteCell): boolean => {
     if (sprite.front) return false;
     const index = sprite.y * cols + sprite.x;
@@ -624,6 +668,8 @@ export function compose(scene: Scene, input: { time: number; tick?: number }): C
     if (hiding(sprite) || hidden.has(sprite.group ?? -1)) continue;
     place(sprite.x, sprite.y, sprite.ch, sprite.kind, 0);
   }
+  // Nearest of all: they are what the visitor just did.
+  for (const leaf of loose) place(leaf.x, leaf.y, leaf.ch, leaf.kind, 0);
 
   // The wood. On a clear day with the tree grown it never changes, and is kept.
   let wood: DotCanvas;
@@ -692,7 +738,12 @@ export function renderFrame(scene: Scene, input: FrameInput): Frame {
   const { cover, lights, sparks, solid } = composition;
   const field = drawField(
     scene,
-    { time: input.time, glow: lights.length > 0 ? glowOf(scene, lights) : null, fog: composition.fog },
+    {
+      time: input.time,
+      glow: lights.length > 0 ? glowOf(scene, lights) : null,
+      fog: composition.fog,
+      thin: stirOf(scene, input.flow)?.gap ?? null,
+    },
     cover,
   );
   const light = drawLight(scene, input, cover);
