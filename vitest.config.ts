@@ -4,6 +4,8 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["tests/**/*.test.ts"],
+    // Some tests grow hundreds of trees; under coverage on a busy machine that takes a while.
+    testTimeout: 30000,
     coverage: {
       provider: "v8",
       reporter: ["text", "html", "lcov"],

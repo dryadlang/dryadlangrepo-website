@@ -26,6 +26,8 @@ export interface BonsaiOptions {
   seed: number;
   /** Draw a pot under the tree. Without one the trunk starts on the bottom row. */
   pot?: boolean;
+  /** For a tree that stands in the ground: flare the foot of the trunk into roots. */
+  roots?: boolean;
 }
 
 export interface Bonsai {
@@ -231,6 +233,7 @@ function drawPot(canvas: Canvas, centre: number, potWidth: number): void {
 export function growBonsai(options: BonsaiOptions): Bonsai {
   const { width, height, seed } = options;
   const pot = options.pot ?? true;
+  const roots = options.roots ?? false;
   const rng = mulberry32(seed);
   const floor = pot ? height - POT_ROWS : height;
   const canvas = new Canvas(width, height, floor);
@@ -283,8 +286,8 @@ export function growBonsai(options: BonsaiOptions): Bonsai {
     clock += 1;
     x += dx;
     stamp(canvas, x, y, dx, climbing, thick, "trunk", clock);
-    if (guard === 0 && pot && maxThick >= 2) {
-      // Roots flaring over the rim.
+    if (guard === 0 && (pot || roots) && maxThick >= 2) {
+      // Roots flaring over the rim, or into the soil.
       const flare = maxThick >= 3 ? 2 : 1;
       canvas.put(x - flare, y, "_", "trunk", clock);
       canvas.put(x + flare + (maxThick >= 3 ? 0 : 1), y, "_", "trunk", clock);

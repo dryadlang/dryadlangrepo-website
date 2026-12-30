@@ -1,54 +1,55 @@
 ---
-// The home page's header scene: a bonsai grown from a fresh seed on every
-// visit, standing in a small dithered landscape. All of it is text in two
-// <pre> elements. The landscape is recomputed a few times a second (drifting
-// mist, a light that follows the pointer, a ripple where you click); the tree
-// is drawn once it has finished growing.
-import { createScene, renderField, renderTree, treeCover } from '../lib/ascii/scene';
+// The home page's header scene: a tree grown from a fresh seed on every
+// visit, in a clearing of a forest, under weather the seed also picks (a
+// clear day with fairies, a night of fireflies, rain and frogs, fog, wind).
+// All of it is text in two <pre> elements, redrawn a few times a second.
+// The pointer carries a light through it and a click sends out a ripple.
+import { createScene, renderFrame } from '../lib/ascii/scene';
 
 // Only seen with scripts off: one scene, rendered at build time.
-const still = createScene({ cols: 112, rows: 22, seed: 12 });
-const stillField = renderField(still, { time: 0, covered: treeCover(still) });
-const stillTree = renderTree(still);
+const still = createScene({ cols: 112, rows: 22, seed: 12, mood: 'day' });
+const stillFrame = renderFrame(still, { time: 2 });
 ---
 
-<div class="scene" data-scene>
+<div class="scene" data-scene data-mood="day">
   <pre class="scene-layer scene-field" aria-hidden="true"></pre>
   <pre class="scene-layer scene-tree" aria-hidden="true"></pre>
   <noscript>
-    <pre class="scene-layer scene-field" aria-hidden="true">{stillField}</pre>
-    <pre class="scene-layer scene-tree" aria-hidden="true" set:html={stillTree} />
+    <pre class="scene-layer scene-field" aria-hidden="true">{stillFrame.field}</pre>
+    <pre class="scene-layer scene-tree" aria-hidden="true" set:html={stillFrame.actors} />
   </noscript>
   <span class="scene-probe" aria-hidden="true">0000000000</span>
 </div>
 <p class="scene-caption meta">
-  <span data-scene-label>A bonsai, drawn in characters.</span>
-  <button type="button" class="abtn abtn--quiet" data-scene-regrow hidden>grow another</button>
+  <span data-scene-label>A tree in a forest, drawn in characters.</span>
+  <span class="scene-controls">
+    <button type="button" class="abtn abtn--quiet" data-scene-weather hidden>change the weather</button>
+    <button type="button" class="abtn abtn--quiet" data-scene-regrow hidden>grow another</button>
+  </span>
 </p>
 
 <script>
   import { randomSeed, seedFromQuery } from '../lib/ascii/prng';
-  import { RIPPLE_LIFE, createScene, renderField, renderTree, treeCover, type Pointer, type Scene } from '../lib/ascii/scene';
+  import { RIPPLE_LIFE, createScene, renderFrame, type Pointer, type Scene } from '../lib/ascii/scene';
+  import { MOOD_PHRASE, moodFromQuery, moodFromSeed, nextMood, type Mood } from '../lib/ascii/weather';
 
   const GROWTH_TICKS_PER_SECOND = 15;
   // A low frame rate is cheaper and suits dithering: the pattern steps, it does not smear.
   const FRAME_MS = 1000 / 13;
-  const FIREFLIES = 5;
 
   function mount(root: HTMLElement): void {
     const field = root.querySelector<HTMLElement>('.scene-field');
-    const tree = root.querySelector<HTMLElement>('.scene-tree');
+    const actors = root.querySelector<HTMLElement>('.scene-tree');
     const probe = root.querySelector<HTMLElement>('.scene-probe');
     const label = document.querySelector<HTMLElement>('[data-scene-label]');
     const regrow = document.querySelector<HTMLButtonElement>('[data-scene-regrow]');
-    if (!field || !tree || !probe) return;
+    const weather = document.querySelector<HTMLButtonElement>('[data-scene-weather]');
+    if (!field || !actors || !probe) return;
 
     const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
 
     let scene: Scene;
-    let cover: Uint8Array | null = null;
     let grownAt = 0;
-    let settled = false;
     let pointer: Pointer | null = null;
     let ripples: { x: number; y: number; born: number }[] = [];
     let visible = true;
@@ -65,34 +66,34 @@ const stillTree = renderTree(still);
       };
     }
 
-    function plant(seed: number, restart: boolean): void {
+    // `restart` grows the tree again from nothing; otherwise it stays as tall as it was.
+    function plant(seed: number, mood: Mood, restart: boolean): void {
       const { cols, rows } = measure();
-      scene = createScene({ cols, rows, seed });
+      scene = createScene({ cols, rows, seed, mood });
+      root.dataset.mood = mood;
       if (restart) {
         grownAt = performance.now();
         ripples = [];
       }
-      settled = false;
       if (label) {
-        label.innerHTML = `bonsai <a href="?seed=${seed}" title="A link that grows this same tree again">#${seed}</a>, grown for this visit.`;
+        // The seed picks the weather; the link only names it when it was changed by hand.
+        const query = mood === moodFromSeed(seed) ? `?seed=${seed}` : `?seed=${seed}&mood=${mood}`;
+        label.innerHTML = `tree <a href="${query}" title="A link that grows this same tree again">#${seed}</a>, ${MOOD_PHRASE[mood]}.`;
       }
       draw(performance.now());
     }
 
     function draw(now: number): void {
-      const tick = calm.matches ? Infinity : ((now - grownAt) / 1000) * GROWTH_TICKS_PER_SECOND;
-      if (!settled) {
-        tree!.innerHTML = renderTree(scene, tick);
-        cover = treeCover(scene, tick);
-        settled = tick > scene.bonsai.duration;
-      }
       ripples = ripples.filter((ripple) => now - ripple.born < RIPPLE_LIFE * 1000);
-      field!.textContent = renderField(scene, {
-        time: calm.matches ? 0 : now / 1000,
+      const frame = renderFrame(scene, {
+        // With reduced motion the scene is one still picture of a grown tree.
+        time: calm.matches ? 2 : now / 1000,
+        tick: calm.matches ? undefined : ((now - grownAt) / 1000) * GROWTH_TICKS_PER_SECOND,
         pointer,
         ripples: ripples.map((ripple) => ({ x: ripple.x, y: ripple.y, age: (now - ripple.born) / 1000 })),
-        covered: cover,
       });
+      field!.textContent = frame.field;
+      actors!.innerHTML = frame.actors;
     }
 
     function loop(now: number): void {
@@ -130,30 +131,25 @@ const stillTree = renderTree(still);
       const { cols } = measure();
       if (cols === fitted) return;
       fitted = cols;
-      plant(scene.seed, false);
+      plant(scene.seed, scene.mood, false);
     }).observe(root);
 
-    calm.addEventListener('change', () => plant(scene.seed, false));
+    calm.addEventListener('change', () => plant(scene.seed, scene.mood, false));
 
     if (regrow) {
       regrow.hidden = false;
-      regrow.addEventListener('click', () => plant(randomSeed(), true));
+      regrow.addEventListener('click', () => {
+        const seed = randomSeed();
+        plant(seed, moodFromSeed(seed), true);
+      });
+    }
+    if (weather) {
+      weather.hidden = false;
+      weather.addEventListener('click', () => plant(scene.seed, nextMood(scene.mood), false));
     }
 
-    // Fireflies: a few glyphs that drift on their own, placed at random.
-    for (let i = 0; i < FIREFLIES; i++) {
-      const fly = document.createElement('span');
-      fly.className = 'scene-firefly';
-      fly.setAttribute('aria-hidden', 'true');
-      fly.textContent = '*';
-      fly.style.left = `${8 + Math.random() * 84}%`;
-      fly.style.top = `${30 + Math.random() * 45}%`;
-      fly.style.animationDuration = `${7 + Math.random() * 8}s`;
-      fly.style.animationDelay = `${-Math.random() * 10}s`;
-      root.appendChild(fly);
-    }
-
-    plant(seedFromQuery(window.location.search) ?? randomSeed(), true);
+    const seed = seedFromQuery(window.location.search) ?? randomSeed();
+    plant(seed, moodFromQuery(window.location.search) ?? moodFromSeed(seed), true);
     requestAnimationFrame(loop);
   }
 
@@ -162,8 +158,15 @@ const stillTree = renderTree(still);
 </script>
 
 <style is:global>
+  /* Each mood is the same drawing in different ink. */
   .scene {
     --rows: 22;
+    /* Daylight in a forest is green by the time it reaches the ground. */
+    --ink-field: color-mix(in srgb, var(--color-accent) 20%, var(--color-faint));
+    --ink-wood: var(--color-fg);
+    --ink-leaf: var(--color-accent);
+    --ink-far-wood: color-mix(in srgb, var(--color-dim) 78%, var(--color-bg));
+    --ink-far-leaf: color-mix(in srgb, var(--color-accent) 46%, var(--color-bg));
     position: relative;
     height: calc(var(--rows) * 1em);
     overflow: hidden;
@@ -172,6 +175,30 @@ const stillTree = renderTree(still);
     cursor: crosshair;
     user-select: none;
     touch-action: pan-y;
+  }
+
+  .scene[data-mood='night'] {
+    --ink-field: color-mix(in srgb, var(--color-faint) 80%, var(--color-bg));
+    --ink-wood: color-mix(in srgb, var(--color-fg) 52%, var(--color-bg));
+    --ink-leaf: color-mix(in srgb, var(--color-accent) 46%, var(--color-bg));
+    --ink-far-wood: color-mix(in srgb, var(--color-dim) 42%, var(--color-bg));
+    --ink-far-leaf: color-mix(in srgb, var(--color-accent) 22%, var(--color-bg));
+  }
+
+  .scene[data-mood='rain'] {
+    --ink-field: var(--color-faint);
+    --ink-wood: color-mix(in srgb, var(--color-fg) 80%, var(--color-bg));
+    --ink-leaf: color-mix(in srgb, var(--color-accent) 72%, var(--color-faint));
+    --ink-far-wood: color-mix(in srgb, var(--color-dim) 62%, var(--color-bg));
+    --ink-far-leaf: color-mix(in srgb, var(--color-accent) 34%, var(--color-bg));
+  }
+
+  .scene[data-mood='fog'] {
+    --ink-field: color-mix(in srgb, var(--color-dim) 62%, var(--color-bg));
+    --ink-wood: color-mix(in srgb, var(--color-fg) 78%, var(--color-bg));
+    --ink-leaf: color-mix(in srgb, var(--color-accent) 66%, var(--color-dim));
+    --ink-far-wood: color-mix(in srgb, var(--color-dim) 58%, var(--color-bg));
+    --ink-far-leaf: color-mix(in srgb, var(--color-accent) 30%, var(--color-faint));
   }
 
   .scene-layer {
@@ -186,47 +213,84 @@ const stillTree = renderTree(still);
   }
 
   .scene-field {
-    color: var(--color-faint);
+    color: var(--ink-field);
   }
 
   .scene-tree {
-    color: var(--color-fg);
+    color: var(--ink-wood);
     pointer-events: none;
+  }
+
+  /* The middle tree */
+  .scene .k-trunk,
+  .scene .k-branch {
+    color: var(--ink-wood);
+  }
+
+  .scene .k-leaf {
+    color: var(--ink-leaf);
+  }
+
+  /* The forest around it */
+  .scene .k-wood {
+    color: var(--ink-far-wood);
+  }
+
+  .scene .k-bush,
+  .scene .k-grass {
+    color: var(--ink-far-leaf);
+  }
+
+  .scene .k-shroom {
+    color: var(--color-rust);
+  }
+
+  .scene .k-moon {
+    color: var(--color-fg);
+  }
+
+  /* What moves */
+  .scene .k-fairy {
+    color: var(--color-bright);
+    font-weight: 700;
+  }
+
+  .scene .k-dust,
+  .scene .k-firefly {
+    color: var(--color-ember);
+  }
+
+  .scene .k-firefly {
+    font-weight: 700;
+  }
+
+  .scene .k-glow {
+    color: color-mix(in srgb, var(--color-ember) 60%, var(--color-bg));
+  }
+
+  .scene .k-drop,
+  .scene .k-splash {
+    color: var(--color-dim);
+  }
+
+  .scene .k-frog {
+    color: var(--color-accent);
+    font-weight: 700;
+  }
+
+  .scene .k-gust {
+    color: var(--ink-leaf);
+  }
+
+  /* Toadstools glow a little after dark. */
+  .scene[data-mood='night'] .k-shroom {
+    color: var(--color-ember);
   }
 
   .scene-probe {
     position: absolute;
     visibility: hidden;
     white-space: pre;
-  }
-
-  .scene-firefly {
-    position: absolute;
-    color: var(--color-ember);
-    opacity: 0;
-    pointer-events: none;
-    animation: firefly 9s steps(12) infinite;
-  }
-
-  @keyframes firefly {
-    0% {
-      opacity: 0;
-      transform: translate(0, 0);
-    }
-    15% {
-      opacity: 1;
-    }
-    45% {
-      opacity: 0.2;
-      transform: translate(4ch, -2em);
-    }
-    60% {
-      opacity: 1;
-    }
-    100% {
-      opacity: 0;
-      transform: translate(-3ch, -4em);
-    }
   }
 
   .scene-caption {
@@ -238,16 +302,16 @@ const stillTree = renderTree(still);
     margin-top: 0.4em;
   }
 
+  .scene-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 2ch;
+  }
+
   @media (max-width: 640px) {
     .scene {
       --rows: 18;
       font-size: 11px;
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .scene-firefly {
-      display: none;
     }
   }
 </style>
