@@ -8,6 +8,9 @@
 // around them. Every layer is a function of the scene, the clock and what the
 // visitor is doing: where the pointer is, where the recent clicks were, and
 // how the fog has been stirred.
+//
+// On a few days of the year the scene is given an occasion, which adds
+// decorations to all this without changing any of it (see occasions.ts).
 
 import { COLUMN, RIPPLE_LIFE, RIPPLE_SPEED, type Click } from "./clicks";
 import { bayer, clamp01 } from "./dither";
@@ -15,6 +18,7 @@ import { DOTS_X, DOTS_Y, DotCanvas } from "./dots";
 import type { Flow } from "./flow";
 import { farTrunks, growForest, type SceneryCell } from "./forest";
 import { fbm, valueNoise } from "./noise";
+import { bulbOn, celebrate, decorate, starGlyph, type Decor, type Occasion } from "./occasions";
 import { hash2, mulberry32, randInt, randRange } from "./prng";
 import { gridToHtml, type DrawCell } from "./render";
 import type { WoodDot } from "./timber";
@@ -40,6 +44,8 @@ export interface SceneOptions {
   seed: number;
   /** Defaults to the weather the seed picks. */
   mood?: Mood;
+  /** A day the forest keeps. Leave out for an ordinary day. */
+  occasion?: Occasion | null;
 }
 
 export interface Pointer {
@@ -91,6 +97,9 @@ export interface Scene extends WeatherContext {
   /** 1 for every character cell that holds a trunk. Loose leaves stay off these. */
   woodCells: Uint8Array;
   still: Still;
+  /** The occasion the scene is dressed for, if any, and the decorations that stay put. */
+  occasion: Occasion | null;
+  decor: Decor;
 }
 
 export interface FieldInput {
@@ -125,6 +134,8 @@ export interface Composition {
   /** Dots behind the trees (moon, stars, rain, wind) and in front of them (fireflies, dust). */
   sky: DotCanvas;
   sparks: DotCanvas;
+  /** What an occasion puts in the air behind the trees: snow, fireworks. Empty on an ordinary day. */
+  festive: DotCanvas;
   /** Dots the landscape stays out of: all the wood, and a dot's margin round it. */
   solid: DotCanvas;
   lights: Light[];
@@ -137,6 +148,8 @@ export interface Frame {
   /** The pointer's light and the rings of clicks. Empty when there are none. */
   light: string;
   sky: string;
+  /** An occasion's snow or fireworks, in an ink of its own. Empty on an ordinary day. */
+  festive: string;
   forest: string;
   wood: string;
   /** Leaves and creatures, as HTML rows for a <pre>. */
@@ -238,6 +251,13 @@ export function createScene(options: SceneOptions): Scene {
 
   const sky = mood === "night" ? nightSky(cols, rows, ground, seed, taken, scenery, woodCells) : null;
 
+  // Where a decoration may not stand: on a tree, or on anything planted other than grass.
+  const occasion = options.occasion ?? null;
+  const busy = Uint8Array.from(taken);
+  for (let i = 0; i < busy.length; i++) if (woodCells[i]) busy[i] = 1;
+  for (const cell of scenery) if (cell.kind !== "grass") busy[cell.y * cols + cell.x] = 1;
+  const decor = decorate({ cols, ground, seed, occasion, busy, leaves: tree.leaves, canopy });
+
   return {
     cols,
     rows,
@@ -258,6 +278,8 @@ export function createScene(options: SceneOptions): Scene {
     stars: sky ? sky.stars : [],
     woodCells,
     still: { treeInk, forestInk, solid: solid.halo() },
+    occasion,
+    decor,
   };
 }
 
@@ -590,9 +612,9 @@ export function drawField(scene: Scene, input: FieldInput, covered?: Uint8Array 
 
 /**
  * Everything that stands in the landscape at one moment: the forest, the
- * middle tree as far as it has grown, and the weather's creatures. The wind
- * moves leaves here, a click in the wind tears some off, and the fog takes
- * dots and cells away.
+ * middle tree as far as it has grown, the weather's creatures, and whatever
+ * an occasion adds. The wind moves leaves here, a click in the wind tears
+ * some off, and the fog takes dots and cells away.
  */
 export function compose(
   scene: Scene,
@@ -606,6 +628,8 @@ export function compose(
   const cover = new Uint8Array(cols * rows);
   const windy = mood === "wind";
   const fog = mood === "fog" ? fogLevels(scene, time, input.flow) : null;
+  // Lights hung on the middle tree. The weather and the occasion add theirs further down.
+  const hung: Light[] = [];
 
   // Cells that leaves are in: 1 for the forest's, 2 for the middle tree's.
   // With the trunks, these are what hides anything that passes behind a tree.
@@ -648,10 +672,25 @@ export function compose(
     }
     const x = windy ? leaf.x + swayOffset(leaf.x, leaf.y, time, ground) : leaf.x;
     if (x !== leaf.x && onWood(x, leaf.y)) continue;
-    place(x, leaf.y, leaf.ch, "leaf", 2);
+    // At Christmas some leaves carry a light, which goes wherever the leaf goes.
+    const bulb = bulbOn(scene, leaf, time);
+    if (bulb) {
+      place(x, leaf.y, bulb.ch, bulb.kind, 2);
+      hung.push({ x, y: leaf.y, power: bulb.power });
+    } else place(x, leaf.y, leaf.ch, "leaf", 2);
+  }
+
+  // The star goes up once the leaf it stands on has grown.
+  const top = scene.decor.star === null ? null : scene.tree.leaves[scene.decor.star];
+  if (top && top.y > 0 && leafReveal(top) <= tick && !veiled(top.x, top.y - 1, FOG_VEIL.leaf)) {
+    place(top.x, top.y - 1, starGlyph(time), "star", 2);
+    hung.push({ x: top.x, y: top.y - 1, power: 0.3 });
   }
 
   const weather = weatherAt(scene, time, clicks);
+  const festivity = celebrate(scene, time, clicks);
+  // Decorations first, so that a creature of the weather passes in front of them.
+  const sprites = festivity.cells.concat(weather.cells);
   const hiding = (sprite: SpriteCell): boolean => {
     if (sprite.front) return false;
     const index = sprite.y * cols + sprite.x;
@@ -661,10 +700,10 @@ export function compose(
   };
   // A creature behind a tree is hidden as soon as any part of it is.
   const hidden = new Set<number>();
-  for (const sprite of weather.cells) {
+  for (const sprite of sprites) {
     if (sprite.group !== undefined && hiding(sprite)) hidden.add(sprite.group);
   }
-  for (const sprite of weather.cells) {
+  for (const sprite of sprites) {
     if (hiding(sprite) || hidden.has(sprite.group ?? -1)) continue;
     place(sprite.x, sprite.y, sprite.ch, sprite.kind, 0);
   }
@@ -714,6 +753,9 @@ export function compose(
     }
   }
   sky.cut(solid);
+  // Snow and fireworks are behind the trees too.
+  const festive = festivity.dots;
+  festive.cut(solid);
 
   // Sparks pass in front of the wood and behind the leaves, each in a pocket of dark.
   const sparks = weather.sparks;
@@ -723,13 +765,16 @@ export function compose(
     wood.cut(pocket);
     forest.cut(pocket);
     sky.cut(pocket);
+    festive.cut(pocket);
   }
 
   wood.cutCells(cover);
   forest.cutCells(cover);
   sky.cutCells(cover);
+  festive.cutCells(cover);
 
-  return { grid, cover, forest, wood, sky, sparks, solid, lights: weather.lights, fog };
+  const lights = hung.concat(weather.lights, festivity.lights);
+  return { grid, cover, forest, wood, sky, sparks, festive, solid, lights, fog };
 }
 
 /** Every layer of one frame. */
@@ -758,6 +803,7 @@ export function renderFrame(scene: Scene, input: FrameInput): Frame {
     field: field.toText(),
     light: light.toText(),
     sky: composition.sky.toText(),
+    festive: composition.festive.toText(),
     forest: composition.forest.toText(),
     wood: composition.wood.toText(),
     glyphs: gridToHtml(scene.cols, scene.rows, composition.grid),

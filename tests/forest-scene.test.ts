@@ -1174,7 +1174,9 @@ describe("scene", () => {
     for (const mood of MOODS) {
       const built = createScene({ cols: 49, rows: 18, seed: 5, mood });
       const frame = renderFrame(built, input);
-      expect(Object.keys(frame).sort()).toEqual(["field", "forest", "glyphs", "light", "sky", "sparks", "wood"]);
+      expect(Object.keys(frame).sort()).toEqual(["festive", "field", "forest", "glyphs", "light", "sky", "sparks", "wood"]);
+      // An ordinary day: the layer an occasion draws in has nothing in it.
+      expect(frame.festive).toBe("\n".repeat(17));
       for (const layer of ["field", "light", "sky", "forest", "wood", "sparks"] as const) {
         expect(frame[layer]).toMatch(BRAILLE_ROWS);
         const lines = frame[layer].split("\n");
