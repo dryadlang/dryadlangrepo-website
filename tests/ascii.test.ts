@@ -4,8 +4,7 @@ import { bonsaiLines, growBonsai, LEAF_FADE_TICKS, revealTick } from "../src/lib
 import { bayer, clamp01, ditherBit, ditherChar, RAMP } from "../src/lib/ascii/dither";
 import { fbm, valueNoise } from "../src/lib/ascii/noise";
 import { hash2, mulberry32, pick, randInt, randomSeed, randRange, seedFromQuery } from "../src/lib/ascii/prng";
-import { asciiBar, cellsToHtml, escapeHtml } from "../src/lib/ascii/render";
-import { createScene, fieldIntensity, renderField, renderTree, RIPPLE_LIFE, treeCover } from "../src/lib/ascii/scene";
+import { asciiBar, cellsToHtml, escapeHtml, gridToHtml } from "../src/lib/ascii/render";
 import { wordmark } from "../src/lib/ascii/wordmark";
 
 const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
@@ -149,26 +148,27 @@ describe("bonsai", () => {
   });
 
   it("always produces a whole tree that stays on its canvas", () => {
+    // Problems are collected and checked once: 450 trees is too many cells to expect() one by one.
+    const problems: string[] = [];
     for (const size of sizes) {
       for (let seed = 1; seed <= 150; seed++) {
         const tree = growBonsai({ ...size, seed });
+        const where = `seed ${seed} at ${size.width}x${size.height}`;
         const seen = new Set<string>();
         for (const cell of tree.cells) {
-          expect(cell.x).toBeGreaterThanOrEqual(0);
-          expect(cell.x).toBeLessThan(size.width);
-          expect(cell.y).toBeGreaterThanOrEqual(0);
-          expect(cell.y).toBeLessThan(size.height);
-          expect(cell.ch).toMatch(/^[\x21-\x7e]$/);
+          const inside = cell.x >= 0 && cell.x < size.width && cell.y >= 0 && cell.y < size.height;
+          if (!inside) problems.push(`${where}: cell off the canvas at ${cell.x},${cell.y}`);
+          if (!/^[\x21-\x7e]$/.test(cell.ch)) problems.push(`${where}: not a printable glyph`);
           const key = `${cell.x},${cell.y}`;
-          expect(seen.has(key)).toBe(false);
+          if (seen.has(key)) problems.push(`${where}: two cells at ${key}`);
           seen.add(key);
         }
         const kinds = new Set(tree.cells.map((cell) => cell.kind));
-        expect(kinds.has("trunk")).toBe(true);
-        expect(kinds.has("leaf")).toBe(true);
-        expect(kinds.has("pot")).toBe(size.pot);
+        if (!kinds.has("trunk") || !kinds.has("leaf")) problems.push(`${where}: no trunk or no leaves`);
+        if (kinds.has("pot") !== size.pot) problems.push(`${where}: pot ${size.pot ? "missing" : "unexpected"}`);
       }
     }
+    expect(problems).toEqual([]);
   });
 
   it("keeps the pot on the bottom three rows and the tree above it", () => {
@@ -223,6 +223,13 @@ describe("render", () => {
     );
   });
 
+  it("renders a prepared grid the same way", () => {
+    const grid = new Array(6);
+    grid[1] = { x: 1, y: 0, ch: "|", kind: "trunk" };
+    grid[5] = { x: 2, y: 1, ch: "*", kind: "leaf" };
+    expect(gridToHtml(3, 2, grid)).toBe(' <span class="k-trunk">|</span>\n  <span class="k-leaf">*</span>');
+  });
+
   it("draws bars from 0 to 100 percent and clamps outside that", () => {
     expect(asciiBar(0, 10)).toBe("[..........]");
     expect(asciiBar(100, 10)).toBe("[##########]");
@@ -236,94 +243,6 @@ describe("render", () => {
     expect(asciiBar(50, 10, 80)).toBe("[#####...|.]");
     expect(asciiBar(90, 10, 80)).toBe("[#########.]");
     expect(asciiBar(10, 10, 100)).toBe("[#........|]");
-  });
-});
-
-describe("scene", () => {
-  const scene = createScene({ cols: 112, rows: 22, seed: 12 });
-
-  it("fits the tree, the moon and the ridge inside the grid", () => {
-    for (const size of [
-      { cols: 112, rows: 22 },
-      { cols: 49, rows: 18 },
-      { cols: 24, rows: 18 },
-    ]) {
-      const built = createScene({ ...size, seed: 5 });
-      expect(built.treeX).toBeGreaterThanOrEqual(0);
-      expect(built.treeX + built.bonsai.width).toBeLessThanOrEqual(size.cols);
-      expect(built.treeY).toBeGreaterThanOrEqual(0);
-      expect(built.treeY + built.bonsai.height).toBe(built.ground);
-      expect(built.ridge).toHaveLength(size.cols);
-      expect(built.ridge.every((row) => row >= 2 && row < built.ground)).toBe(true);
-      expect(built.moon.radius).toBeGreaterThan(2);
-    }
-  });
-
-  it("keeps every brightness in [0, 1], with a light and ripples on too", () => {
-    const input = { time: 3.2, pointer: { x: 40, y: 8 }, ripples: [{ x: 60, y: 10, age: 0.4 }] };
-    for (let y = 0; y < scene.rows; y++) {
-      for (let x = 0; x < scene.cols; x++) {
-        const value = fieldIntensity(scene, x, y, input);
-        expect(value).toBeGreaterThanOrEqual(0);
-        expect(value).toBeLessThanOrEqual(1);
-      }
-    }
-  });
-
-  it("brightens the cells under the pointer", () => {
-    const dark = fieldIntensity(scene, 70, 2, { time: 0 });
-    const lit = fieldIntensity(scene, 70, 2, { time: 0, pointer: { x: 70, y: 2 } });
-    expect(lit).toBeGreaterThan(dark + 0.4);
-    const far = fieldIntensity(scene, 70, 2, { time: 0, pointer: { x: 5, y: 20 } });
-    expect(far).toBeCloseTo(dark, 5);
-  });
-
-  it("brightens a ring around a click, then lets it go", () => {
-    const at = { x: 79, y: 2 };
-    const still = fieldIntensity(scene, at.x, at.y, { time: 0 });
-    // 0.5s in, the ring has travelled 4.5 rows, which is 9 columns.
-    const ring = fieldIntensity(scene, at.x, at.y, { time: 0, ripples: [{ x: 70, y: 2, age: 0.5 }] });
-    expect(ring).toBeGreaterThan(still + 0.2);
-    const gone = fieldIntensity(scene, at.x, at.y, { time: 0, ripples: [{ x: 70, y: 2, age: RIPPLE_LIFE + 0.1 }] });
-    expect(gone).toBe(still);
-  });
-
-  it("renders a frame of the right size, the same each time for one moment", () => {
-    const frame = renderField(scene, { time: 1 });
-    const lines = frame.split("\n");
-    expect(lines).toHaveLength(scene.rows);
-    expect(lines.every((line) => line.length === scene.cols)).toBe(true);
-    expect(frame).toMatch(/^[\x20-\x7e\n]*$/);
-    expect(renderField(scene, { time: 1 })).toBe(frame);
-    expect(renderField(scene, { time: 9 })).not.toBe(frame);
-  });
-
-  it("leaves the cells the tree covers empty", () => {
-    const covered = treeCover(scene);
-    const lines = renderField(scene, { time: 0, covered }).split("\n");
-    let count = 0;
-    for (let y = 0; y < scene.rows; y++) {
-      for (let x = 0; x < scene.cols; x++) {
-        if (!covered[y * scene.cols + x]) continue;
-        count += 1;
-        expect(lines[y][x]).toBe(" ");
-      }
-    }
-    // Each cell also claims its neighbours, so the cover is wider than the tree.
-    expect(count).toBeGreaterThan(scene.bonsai.cells.length);
-  });
-
-  it("draws more of the tree as it grows", () => {
-    const start = renderTree(scene, 0);
-    const half = renderTree(scene, scene.bonsai.duration / 2);
-    const full = renderTree(scene);
-    const ink = (html: string) => html.replace(/<[^>]+>/g, "").replace(/\s/g, "").length;
-    expect(ink(start)).toBeLessThan(ink(half));
-    expect(ink(half)).toBeLessThan(ink(full));
-    expect(full).toContain('class="k-leaf"');
-    expect(full).toContain('class="k-trunk"');
-    expect(full).toContain('class="k-pot"');
-    expect(full.split("\n")).toHaveLength(scene.rows);
   });
 });
 

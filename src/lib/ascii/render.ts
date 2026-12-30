@@ -13,16 +13,12 @@ export interface DrawCell {
 }
 
 /**
- * Rows of HTML for a character grid. Neighbouring cells of the same kind
- * share one span, so a whole tree is a few dozen elements, not a few hundred.
- * Empty cells are spaces: the result goes inside a <pre>.
+ * Rows of HTML for a character grid, one slot per cell, row by row.
+ * Neighbouring cells of the same kind share one span, so a whole tree is a
+ * few dozen elements, not a few hundred. Empty cells are spaces: the result
+ * goes inside a <pre>.
  */
-export function cellsToHtml(cols: number, rows: number, cells: Iterable<DrawCell>): string {
-  const grid: (DrawCell | undefined)[] = new Array<DrawCell | undefined>(cols * rows);
-  for (const cell of cells) {
-    if (cell.x < 0 || cell.x >= cols || cell.y < 0 || cell.y >= rows) continue;
-    grid[cell.y * cols + cell.x] = cell;
-  }
+export function gridToHtml(cols: number, rows: number, grid: readonly (DrawCell | undefined)[]): string {
   const lines: string[] = [];
   for (let y = 0; y < rows; y++) {
     let line = "";
@@ -46,6 +42,16 @@ export function cellsToHtml(cols: number, rows: number, cells: Iterable<DrawCell
     lines.push(line.replace(/ +$/, ""));
   }
   return lines.join("\n");
+}
+
+/** The same, from a loose list of cells. A later cell replaces an earlier one. */
+export function cellsToHtml(cols: number, rows: number, cells: Iterable<DrawCell>): string {
+  const grid: (DrawCell | undefined)[] = new Array<DrawCell | undefined>(cols * rows);
+  for (const cell of cells) {
+    if (cell.x < 0 || cell.x >= cols || cell.y < 0 || cell.y >= rows) continue;
+    grid[cell.y * cols + cell.x] = cell;
+  }
+  return gridToHtml(cols, rows, grid);
 }
 
 /** A bar like `[#########.......]`, for anything that used to be a progress bar. */
